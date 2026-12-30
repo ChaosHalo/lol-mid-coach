@@ -126,8 +126,11 @@ class LiveClientAPIClient:
         for p_raw in payload.get("allPlayers", []) or []:
             sname = str(p_raw.get("riotId") or p_raw.get("summonerName") or "").strip()
             sname_short = sname.split("#")[0].lower() if sname else ""
-            raw_champ = str(p_raw.get("championName") or p_raw.get("rawChampionName") or "")
-            # Strip Riot internal prefix if present (e.g., game_character_displayname_Ahri)
+            # Prefer Riot's locale-independent rawChampionName (e.g. game_character_displayname_Zoe)
+            # because CN client championName returns full Chinese titles like "暮光星灵".
+            raw_internal = str(p_raw.get("rawChampionName") or "")
+            display_name = str(p_raw.get("championName") or "")
+            raw_champ = raw_internal or display_name
             if "displayname_" in raw_champ:
                 raw_champ = raw_champ.split("displayname_")[-1]
 
@@ -135,6 +138,7 @@ class LiveClientAPIClient:
             role = _normalize_role(str(p_raw.get("position", "")))
             cid = normalize_champ_id(raw_champ)
             prof = get_champion_profile(cid, role_hint=role)
+            zh_label = prof.zh_name if prof.zh_name != prof.champ_id else (display_name or prof.zh_name)
 
             spells_obj = p_raw.get("summonerSpells", {}) or {}
             spells: List[str] = []
@@ -155,9 +159,9 @@ class LiveClientAPIClient:
             players.append(
                 PlayerInfo(
                     summoner_name=sname,
-                    champion_name=raw_champ,
+                    champion_name=display_name or raw_champ,
                     champ_id=prof.champ_id,
-                    zh_name=prof.zh_name,
+                    zh_name=zh_label,
                     team=team,
                     role=role,
                     level=int(p_raw.get("level", 1) or 1),

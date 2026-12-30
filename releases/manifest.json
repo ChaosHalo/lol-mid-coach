@@ -1,11 +1,11 @@
 {
-  "version": "0.1.0",
+  "version": "0.1.1",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "首个内测版：纯CPU小地图追踪、中单Gank/波次/抓边决策、克烈/加里奥/潘森专属策略、本地中文语音与极速一键热更新",
-  "zip_filename": "update_v0.1.0.zip",
-  "zip_size": 66918,
-  "sha256": "c4cdac1a1c14f5dbd2eaf7b7ae235316de523ce8b0d4b487ce29138c3c59d45e",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.1.0.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.1.0/LoL-Mid-Coach-v0.1.0-Portable.zip"
+  "changelog": "修复从演示切实时对局残留幽灵英雄、优先解析国服rawChampionName拉取真实头像、空心环过滤防御塔误识别",
+  "zip_filename": "update_v0.1.1.zip",
+  "zip_size": 67791,
+  "sha256": "35532556ff6093316295d6aa730547869cac0ce3a9d6fefc31f86ef28e249455",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.1.1.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.1.1/LoL-Mid-Coach-v0.1.1-Portable.zip"
 }

@@ -95,3 +95,61 @@ def test_live_api_parser_infers_roles_and_dragon_timer() -> None:
     assert enemy_jg is not None
     assert enemy_jg.champ_id == "LeeSin"
     assert gs.next_drake_time == 615.0
+
+
+def test_cn_client_raw_champion_name_and_ghost_pruning() -> None:
+    import cv2
+    import numpy as np
+
+    cn_payload = {
+        "gameData": {"gameTime": 170.0},
+        "activePlayer": {"riotId": "ChaosHalo#38341", "level": 2, "currentGold": 500.0},
+        "allPlayers": [
+            {
+                "riotId": "ChaosHalo#38341",
+                "championName": "暮光星灵",
+                "rawChampionName": "game_character_displayname_Zoe",
+                "team": "ORDER",
+                "position": "MIDDLE",
+                "level": 2,
+                "isDead": False,
+                "scores": {"creepScore": 10},
+                "summonerSpells": {},
+            },
+            {
+                "riotId": "EnemyJG#1",
+                "championName": "虚空掠夺者",
+                "rawChampionName": "game_character_displayname_Khazix",
+                "team": "CHAOS",
+                "position": "JUNGLE",
+                "level": 2,
+                "isDead": False,
+                "scores": {"creepScore": 12},
+                "summonerSpells": {},
+            },
+        ],
+        "events": {"Events": []},
+    }
+    gs_live = LiveClientAPIClient.parse_allgamedata(cn_payload)
+    assert gs_live.active_player().champ_id == "Zoe"
+    assert gs_live.active_player().zh_name == "佐伊"
+    assert gs_live.get_by_role("CHAOS", "JUNGLE").champ_id == "Khazix"
+
+    # Verify switching from Demo -> Live prunes ALL phantom Demo tracks and rejects solid turret blobs!
+    demo = DemoScenarioProvider(size=280)
+    tracker = MinimapTracker(VisionConfig(use_ddragon_icons=False))
+    tracker.register_custom_templates(demo.get_synthetic_templates())
+    gs_demo, frame_demo = demo.build_at_time(DemoScenarioProvider.START_TIME + 5.0)
+    tracker.update(frame_demo, gs_demo)
+    assert "LeeSin" in tracker._tracks
+
+    # Frame containing ONLY solid red & blue turret blobs (should be rejected by hollow-ring check!)
+    turret_frame = np.full((280, 280, 3), (25, 35, 25), dtype=np.uint8)
+    cv2.circle(turret_frame, (100, 100), 10, (30, 30, 245), -1)  # Solid red turret
+    cv2.circle(turret_frame, (160, 180), 10, (245, 190, 40), -1)  # Solid blue turret
+    snap_live = tracker.update(turret_frame, gs_live)
+
+    assert set(snap_live.champions.keys()) == {"Zoe", "Khazix"}  # Zero ghost Demo champions!
+    assert snap_live.detected_enemies == 0  # Solid red turret rejected!
+    assert snap_live.detected_allies == 0   # Solid blue turret rejected!
+

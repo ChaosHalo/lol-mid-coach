@@ -118,9 +118,20 @@ class MinimapTracker:
                     self._templates[cid] = _extract_feature(img)
         self._loaded_match_champs.update(missing)
 
+    def reset(self) -> None:
+        """Clear all tracked champions and loaded templates (called on mode switch or new match)."""
+        self._tracks.clear()
+        self._templates.clear()
+        self._loaded_match_champs.clear()
+
     def update(self, frame: Optional[np.ndarray], game_state: GameState) -> MinimapSnapshot:
         t0 = time.perf_counter()
         self._ensure_match_templates(game_state.players)
+
+        # Prune stale tracks from previous demo/matches so ghost champions never linger!
+        active_ids = {p.champ_id for p in game_state.players}
+        for stale_cid in [cid for cid in self._tracks if cid not in active_ids]:
+            del self._tracks[stale_cid]
 
         # Initialize tracks and synchronize death status from official Live API
         for p in game_state.players:
@@ -193,20 +204,22 @@ class MinimapTracker:
         """
         h, w = frame.shape[:2]
         min_dim = float(min(h, w))
-        min_r = max(5.0, min_dim * 0.028)
-        single_max_r = max(12.0, min_dim * 0.062)
+        # Champion portraits on LoL minimap are ~8-11% diameter (radius ~0.036..0.062);
+        # turret icons are smaller solid blobs (~0.020..0.028 radius).
+        min_r = max(8.0, min_dim * 0.034)
+        single_max_r = max(13.0, min_dim * 0.064)
 
         if team_color == "RED":
-            m1 = cv2.inRange(hsv, np.array([0, 120, 110]), np.array([11, 255, 255]))
-            m2 = cv2.inRange(hsv, np.array([168, 120, 110]), np.array([180, 255, 255]))
+            m1 = cv2.inRange(hsv, np.array([0, 125, 110]), np.array([10, 255, 255]))
+            m2 = cv2.inRange(hsv, np.array([169, 125, 110]), np.array([180, 255, 255]))
             mask = cv2.bitwise_or(m1, m2)
         else:
             # Ally blue/cyan border ring
-            mask = cv2.inRange(hsv, np.array([88, 110, 110]), np.array([128, 255, 255]))
+            mask = cv2.inRange(hsv, np.array([88, 115, 110]), np.array([128, 255, 255]))
 
-        # Slightly bridge tiny gaps in the ring without merging distant icons
+        # Bridge thin gaps caused by the white camera viewport rectangle crossing a champion ring
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=1)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
 
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         raw_circles: List[Tuple[float, float, float]] = []
@@ -243,20 +256,36 @@ class MinimapTracker:
 
         candidates: List[Tuple[float, float, float, np.ndarray]] = []
         for cx, cy, radius in raw_circles:
+            nx, ny = cx / float(w), cy / float(h)
+            # Ignore false positives sitting on the outer minimap bezel/frame
+            if nx < 0.035 or nx > 0.965 or ny < 0.035 or ny > 0.965:
+                continue
+
+            # Hollow-ring check: real champion portraits have a textured face inside the border ring,
+            # whereas turret/inhibitor/minion icons are SOLID red or blue blobs!
+            core_r = max(3, int(radius * 0.52))
+            core_mask = np.zeros((h, w), dtype=np.uint8)
+            cv2.circle(core_mask, (int(cx), int(cy)), core_r, 255, -1)
+            core_pixels = int(np.count_nonzero(core_mask))
+            if core_pixels > 0:
+                ring_inside_core = int(np.count_nonzero(cv2.bitwise_and(mask, core_mask)))
+                if (ring_inside_core / float(core_pixels)) > 0.55:
+                    continue
+
             ir = max(4, int(radius * 0.80))
             x1, y1 = max(0, int(cx - ir)), max(0, int(cy - ir))
             x2, y2 = min(w, int(cx + ir)), min(h, int(cy + ir))
             if (x2 - x1) < 6 or (y2 - y1) < 6:
                 continue
             patch = frame[y1:y2, x1:x2]
-            candidates.append((cx / float(w), cy / float(h), radius / min_dim, patch))
+            candidates.append((nx, ny, radius / min_dim, patch))
 
         # Non-max deduplication for closely spaced peaks
         deduped: List[Tuple[float, float, float, np.ndarray]] = []
         for cand in sorted(candidates, key=lambda c: c[2], reverse=True):
             if all(math.hypot(cand[0] - d[0], cand[1] - d[1]) > 0.022 for d in deduped):
                 deduped.append(cand)
-        return deduped[:6]
+        return deduped[:5]
 
     def _assign_candidates(
         self,

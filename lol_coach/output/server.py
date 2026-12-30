@@ -192,7 +192,9 @@ class CoachRuntime:
             raise ValueError("Video mode requires --video path at startup")
         with self._lock:
             self.mode = new_mode
+            self.tracker.reset()
             self.coordinator.reset_state()
+            self.icon_cache.enabled = self.config.vision.use_ddragon_icons and (new_mode != "demo")
             if new_mode == "demo":
                 self.tracker.register_custom_templates(self.demo_provider.get_synthetic_templates())
 

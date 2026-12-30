@@ -54,6 +54,7 @@ CHAMPION_DB: Dict[str, ChampionProfile] = {
 
     # --- Mid Laners ---
     "Ahri": ChampionProfile("Ahri", "阿狸", ("MIDDLE",), gank_threat=0.68, cc_setup=0.78, mobility=0.85, waveclear=0.82, roam_affinity=0.88),
+    "Zoe": ChampionProfile("Zoe", "佐伊", ("MIDDLE",), gank_threat=0.62, cc_setup=0.82, mobility=0.45, waveclear=0.76, roam_affinity=0.74),
     "Orianna": ChampionProfile("Orianna", "发条", ("MIDDLE",), gank_threat=0.45, cc_setup=0.72, mobility=0.35, waveclear=0.85, roam_affinity=0.48),
     "Syndra": ChampionProfile("Syndra", "辛德拉", ("MIDDLE",), gank_threat=0.55, cc_setup=0.82, mobility=0.30, waveclear=0.80, roam_affinity=0.55),
     "Viktor": ChampionProfile("Viktor", "维克托", ("MIDDLE",), gank_threat=0.40, cc_setup=0.55, mobility=0.30, waveclear=0.88, roam_affinity=0.42),
@@ -148,6 +149,7 @@ CHAMPION_DB: Dict[str, ChampionProfile] = {
     "Sivir": ChampionProfile("Sivir", "希维尔", ("BOTTOM",), cc_setup=0.20, mobility=0.58, waveclear=0.92),
     "Zeri": ChampionProfile("Zeri", "泽丽", ("BOTTOM",), cc_setup=0.30, mobility=0.88, waveclear=0.72),
     "KogMaw": ChampionProfile("KogMaw", "大嘴", ("BOTTOM",), cc_setup=0.30, mobility=0.18, waveclear=0.65),
+    "Twitch": ChampionProfile("Twitch", "老鼠", ("BOTTOM", "JUNGLE"), gank_threat=0.82, cc_setup=0.25, mobility=0.35, waveclear=0.62, roam_affinity=0.80),
 }
 
 # Build fast lookup aliases (lowercase, stripped, and Chinese name aliases)
@@ -177,6 +179,17 @@ _EXTRA_ALIASES = {
     "nunu & willump": "Nunu",
     "nunu&willump": "Nunu",
     "renata glasc": "Renata",
+    "暮光星灵": "Zoe",
+    "扭曲树精": "Maokai",
+    "德邦总管": "XinZhao",
+    "瘟疫之源": "Twitch",
+    "卡牌大师": "TwistedFate",
+    "皎月女神": "Diana",
+    "虚空掠夺者": "Khazix",
+    "深海泰坦": "Nautilus",
+    "暴怒骑士": "Kled",
+    "正义巨像": "Galio",
+    "不屈之枪": "Pantheon",
 }
 for _k, _v in _EXTRA_ALIASES.items():
     _ALIAS_MAP[_k] = _v
