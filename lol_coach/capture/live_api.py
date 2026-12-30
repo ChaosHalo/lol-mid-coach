@@ -17,6 +17,54 @@ logger = logging.getLogger(__name__)
 
 STANDARD_ROLES = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
 
+# Trinkets, consumables, starter/support-quest items, boots & common mid-tier components
+_TRINKET_IDS = {3340, 3363, 3364, 3513}
+_STARTER_OR_CONSUMABLE_IDS = {
+    1054, 1055, 1056, 1082, 1083, 1101, 1102, 1103, 1104,
+    2003, 2031, 2033, 2055, 2138, 2139, 2140, 3865, 3866, 3867,
+}
+_BOOT_IDS = {1001, 2422, 3006, 3009, 3020, 3047, 3111, 3117, 3158, 3010}
+_MID_COMPONENT_IDS = {
+    1011, 1026, 1027, 1028, 1029, 1031, 1033, 1036, 1037, 1038, 1042, 1043,
+    1052, 1053, 1057, 1058, 2015, 2020, 2021, 2022, 2420, 2421, 3024, 3044,
+    3051, 3057, 3066, 3067, 3070, 3076, 3077, 3082, 3086, 3105, 3108, 3113,
+    3114, 3123, 3133, 3134, 3140, 3144, 3145, 3147, 3155, 3191, 3211, 3801,
+    3802, 3803, 3916, 4630, 4632, 4642, 6029, 6660, 6670, 6690,
+}
+_DEFENSIVE_ACTIVE_IDS = {3157, 3026, 3102, 3814, 3139, 2420}
+_LUCIDITY_BOOTS_ID = 3158
+_CONTROL_WARD_ID = 2055
+
+
+def _is_completed_legendary(item_id: int, consumable: bool, slot: int) -> bool:
+    if consumable or slot == 6 or item_id <= 0:
+        return False
+    if item_id in _TRINKET_IDS or item_id in _STARTER_OR_CONSUMABLE_IDS or item_id in _BOOT_IDS:
+        return False
+    if item_id in _MID_COMPONENT_IDS:
+        return False
+    return item_id >= 2500
+
+
+def _compute_player_power(
+    level: int,
+    completed_items: int,
+    kills: int,
+    deaths: int,
+    assists: int,
+    cs: int,
+) -> float:
+    """Composite combat power index combining level, completed item spikes, KDA, and farm."""
+    return round(
+        level * 2.2
+        + completed_items * 4.5
+        + kills * 1.15
+        + assists * 0.45
+        - deaths * 0.85
+        + cs * 0.045,
+        2,
+    )
+
 
 def _normalize_role(raw_pos: str) -> str:
     pos = (raw_pos or "").strip().upper()
@@ -89,6 +137,10 @@ class LiveClientAPIClient:
             if resp.status_code != 200:
                 return None
             payload = resp.json()
+            if not isinstance(payload, dict) or payload.get("errorCode"):
+                return None
+            if not (payload.get("allPlayers") or []):
+                return None
             return self.parse_allgamedata(payload)
         except requests.RequestException:
             return None
@@ -102,11 +154,10 @@ class LiveClientAPIClient:
         game_time = float(game_data.get("gameTime", 0.0))
 
         active_raw = payload.get("activePlayer", {}) or {}
-        active_name = str(
-            active_raw.get("riotId")
-            or active_raw.get("summonerName")
-            or ""
-        ).strip()
+        active_riot_id = str(active_raw.get("riotId") or "").strip().lower()
+        active_game_name = str(active_raw.get("riotIdGameName") or "").strip().lower()
+        active_sum_name = str(active_raw.get("summonerName") or "").strip().lower()
+        active_name = active_riot_id or active_game_name or active_sum_name
         active_short = active_name.split("#")[0].lower() if active_name else ""
 
         stats_raw = active_raw.get("championStats", {}) or {}
@@ -149,7 +200,10 @@ class LiveClientAPIClient:
         ally_team = "ORDER"
 
         for p_raw in payload.get("allPlayers", []) or []:
-            sname = str(p_raw.get("riotId") or p_raw.get("summonerName") or "").strip()
+            p_riot_id = str(p_raw.get("riotId") or "").strip()
+            p_game_name = str(p_raw.get("riotIdGameName") or "").strip()
+            p_sum_name = str(p_raw.get("summonerName") or "").strip()
+            sname = p_riot_id or p_sum_name or p_game_name
             sname_short = sname.split("#")[0].lower() if sname else ""
             # Prefer Riot's locale-independent rawChampionName (e.g. game_character_displayname_Zoe)
             # because CN client championName returns full Chinese titles like "暮光星灵".
@@ -176,8 +230,54 @@ class LiveClientAPIClient:
             has_flash = ("flash" in spells_lower) or ("闪现" in spells_lower)
             has_tp = ("teleport" in spells_lower) or ("传送" in spells_lower)
 
+            # Parse Tab Scoreboard items & runes!
+            items_raw = p_raw.get("items", []) or []
+            item_names: List[str] = []
+            item_ids: List[int] = []
+            completed_cnt = 0
+            has_lucidity = False
+            has_defensive = False
+            has_cward = False
+            for it in items_raw:
+                if not isinstance(it, dict):
+                    continue
+                iid = int(it.get("itemID", 0) or 0)
+                slot = int(it.get("slot", 0) or 0)
+                consumable = bool(it.get("consumable", False))
+                it_name = str(it.get("displayName") or "").strip()
+                if iid > 0:
+                    item_ids.append(iid)
+                if iid == _LUCIDITY_BOOTS_ID:
+                    has_lucidity = True
+                if iid in _DEFENSIVE_ACTIVE_IDS:
+                    has_defensive = True
+                if iid == _CONTROL_WARD_ID:
+                    has_cward = True
+                if _is_completed_legendary(iid, consumable, slot):
+                    completed_cnt += 1
+                if it_name and slot != 6 and not consumable and iid not in _TRINKET_IDS:
+                    item_names.append(it_name)
+
+            runes_raw = p_raw.get("runes", {}) or {}
+            keystone = str(((runes_raw.get("keystone") or {}).get("displayName")) or "").strip()
+            pri_tree_id = int(((runes_raw.get("primaryRuneTree") or {}).get("id")) or 0)
+            sec_tree_id = int(((runes_raw.get("secondaryRuneTree") or {}).get("id")) or 0)
+            has_insp = (pri_tree_id == 8300) or (sec_tree_id == 8300)
+
             scores = p_raw.get("scores", {}) or {}
-            is_active = bool(active_short and sname_short == active_short)
+            kills = int(scores.get("kills", 0) or 0)
+            deaths = int(scores.get("deaths", 0) or 0)
+            assists = int(scores.get("assists", 0) or 0)
+            cs_val = int(scores.get("creepScore", 0) or 0)
+            ward_sc = float(scores.get("wardScore", 0.0) or 0.0)
+
+            # 3-tier exact/short name match for active player
+            is_active = bool(
+                (active_riot_id and p_riot_id.lower() == active_riot_id)
+                or (active_game_name and p_game_name.lower() == active_game_name)
+                or (active_sum_name and p_sum_name.lower() == active_sum_name)
+                or (active_short and sname_short == active_short)
+            )
             if is_active:
                 ally_team = team
                 # Riot's live API puts summonerSpells on allPlayers rather than activePlayer
@@ -187,6 +287,7 @@ class LiveClientAPIClient:
                     vitals.summoner_f = spells[1]
 
             player_lv = vitals.level if (is_active and vitals.level > 0) else int(p_raw.get("level", 1) or 1)
+            power = _compute_player_power(player_lv, completed_cnt, kills, deaths, assists, cs_val)
             players.append(
                 PlayerInfo(
                     summoner_name=sname,
@@ -198,16 +299,41 @@ class LiveClientAPIClient:
                     level=player_lv,
                     is_dead=bool(p_raw.get("isDead", False)),
                     respawn_timer=float(p_raw.get("respawnTimer", 0.0) or 0.0),
-                    cs=int(scores.get("creepScore", 0) or 0),
-                    kills=int(scores.get("kills", 0) or 0),
-                    deaths=int(scores.get("deaths", 0) or 0),
-                    assists=int(scores.get("assists", 0) or 0),
+                    cs=cs_val,
+                    kills=kills,
+                    deaths=deaths,
+                    assists=assists,
                     summoner_spells=spells,
                     is_active_player=is_active,
                     has_flash=has_flash,
                     has_teleport=has_tp,
+                    is_bot=bool(p_raw.get("isBot", False)),
+                    items=item_names,
+                    item_ids=item_ids,
+                    completed_items=completed_cnt,
+                    has_lucidity_boots=has_lucidity,
+                    has_defensive_active=has_defensive,
+                    has_control_ward=has_cward,
+                    keystone=keystone,
+                    has_inspiration_tree=has_insp,
+                    ward_score=ward_sc,
+                    power_score=power,
                 )
             )
+
+        # Tier-4 active player fallback: if playing a solo bot/practice game and name matching failed,
+        # auto-detect the sole human (non-bot) player!
+        if players and not any(p.is_active_player for p in players):
+            humans = [p for p in players if not p.is_bot]
+            if len(humans) == 1:
+                humans[0].is_active_player = True
+                ally_team = humans[0].team
+                if vitals.level > 0:
+                    humans[0].level = vitals.level
+                if not spell_d and len(humans[0].summoner_spells) >= 1:
+                    vitals.summoner_d = humans[0].summoner_spells[0]
+                if not spell_f and len(humans[0].summoner_spells) >= 2:
+                    vitals.summoner_f = humans[0].summoner_spells[1]
 
         _infer_missing_roles(players)
 

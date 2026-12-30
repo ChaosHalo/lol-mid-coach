@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager
+import ctypes
 import logging
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Set
 
+import cv2
+import mss
+import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
@@ -89,8 +95,54 @@ class OverlayConfigRequest(BaseModel):
 
 class FlashMarkRequest(BaseModel):
     role: str
-    cooldown_sec: float = 300.0
+    cooldown_sec: Optional[float] = None
     used_ago_sec: float = 0.0
+
+
+def _is_tab_key_down() -> bool:
+    """Passive read-only Windows key-state check for VK_TAB (0x09); never hooks or intercepts keys."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(ctypes.windll.user32.GetAsyncKeyState(0x09) & 0x8000)
+    except Exception:
+        return False
+
+
+def _capture_tab_scoreboard_crop(monitor_index: int = 1) -> tuple:
+    """Capture the central Tab scoreboard crop of the game screen. Returns (jpeg_bytes, preview_b64)."""
+    try:
+        with mss.mss() as sct:
+            monitors = sct.monitors
+            idx = monitor_index if 0 < monitor_index < len(monitors) else 1
+            mon = monitors[idx]
+            w, h = int(mon["width"]), int(mon["height"])
+            region = {
+                "left": int(mon["left"] + w * 0.16),
+                "top": int(mon["top"] + h * 0.16),
+                "width": max(160, int(w * 0.68)),
+                "height": max(120, int(h * 0.64)),
+            }
+            raw = sct.grab(region)
+            bgr = cv2.cvtColor(np.asarray(raw, dtype=np.uint8), cv2.COLOR_BGRA2BGR)
+            # Full-ish JPEG for Gemini VLM (max 768px wide)
+            bh, bw = bgr.shape[:2]
+            vlm_img = cv2.resize(bgr, (768, int(bh * 768 / bw)), interpolation=cv2.INTER_AREA) if bw > 768 else bgr
+            ok1, buf1 = cv2.imencode(".jpg", vlm_img, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+            jpeg_bytes = buf1.tobytes() if ok1 else None
+
+            # Compact thumbnail for dashboard card
+            prev_img = cv2.resize(bgr, (420, int(bh * 420 / bw)), interpolation=cv2.INTER_AREA) if bw > 420 else bgr
+            ok2, buf2 = cv2.imencode(".jpg", prev_img, [int(cv2.IMWRITE_JPEG_QUALITY), 68])
+            prev_b64 = base64.b64encode(buf2.tobytes()).decode("ascii") if ok2 else None
+            return jpeg_bytes, prev_b64
+    except Exception:
+        return None, None
+
+
+def _build_live_match_key(gs: GameState) -> str:
+    parts = sorted(f"{p.team}:{p.role}:{p.champ_id}:{p.summoner_name}" for p in gs.players)
+    return f"{gs.ally_team}|" + ",".join(parts)
 
 
 class FlashAdjustRequest(BaseModel):
@@ -185,6 +237,14 @@ class CoachRuntime:
         self._thread: Optional[threading.Thread] = None
         self._last_api_poll: float = 0.0
         self._cached_live_state: Optional[GameState] = None
+        self._active_match_key: str = ""
+        self._last_live_game_time: float = 0.0
+        self._last_probe_match_key: str = ""
+        self._tab_captured_at: Optional[float] = None
+        self._tab_preview_b64: Optional[str] = None
+        self._tab_jpeg_bytes: Optional[bytes] = None
+        self._tab_jpeg_mono: float = 0.0
+        self._last_tab_capture_mono: float = 0.0
 
     def start(self) -> None:
         if self._running:
@@ -222,11 +282,17 @@ class CoachRuntime:
             if live_gs is None:
                 # Match ended (or not started); allow auto-switch next time a match starts
                 self._manual_demo_override = False
+                self._last_probe_match_key = ""
                 continue
+            probe_key = _build_live_match_key(live_gs)
+            if self._last_probe_match_key and probe_key != self._last_probe_match_key:
+                # A brand new match started -> clear any prior manual demo override!
+                self._manual_demo_override = False
+            self._last_probe_match_key = probe_key
             if not self._manual_demo_override and self.mode == "demo":
                 ap = live_gs.active_player()
                 champ = ap.zh_name if ap else "中单"
-                logger.info("检测到英雄联盟实时对局（%s Lv.%d），自动切换为【实时对局 LIVE】模式", champ, live_gs.effective_active_level())
+                logger.info("检测到英雄联盟新对局（%s Lv.%d），自动切换为【实时对局 LIVE】模式", champ, live_gs.effective_active_level())
                 self.switch_mode("live", manual=False, initial_live_state=live_gs)
 
     def is_in_active_match(self) -> bool:
@@ -404,6 +470,12 @@ class CoachRuntime:
             self.mode = new_mode
             self._cached_live_state = initial_live_state
             self._last_api_poll = time.monotonic() if initial_live_state is not None else 0.0
+            self._active_match_key = _build_live_match_key(initial_live_state) if initial_live_state is not None else ""
+            self._last_live_game_time = float(initial_live_state.game_time) if initial_live_state is not None else 0.0
+            self._tab_captured_at = None
+            self._tab_preview_b64 = None
+            self._tab_jpeg_bytes = None
+            self._tab_jpeg_mono = 0.0
             self.tracker.reset()
             self.coordinator.reset_state()
             self.icon_cache.enabled = self.config.vision.use_ddragon_icons and (new_mode != "demo")
@@ -439,7 +511,12 @@ class CoachRuntime:
     def _on_flash_hotkey(self, role: str) -> None:
         self.mark_enemy_flash(role)
 
-    def mark_enemy_flash(self, role: str, cooldown_sec: float = 300.0, used_ago_sec: float = 0.0) -> Dict[str, Any]:
+    def mark_enemy_flash(
+        self,
+        role: str,
+        cooldown_sec: Optional[float] = None,
+        used_ago_sec: float = 0.0,
+    ) -> Dict[str, Any]:
         item = self.coordinator.flash_tracker.mark_used(
             role=role,
             cooldown_sec=cooldown_sec,
@@ -550,6 +627,7 @@ class CoachRuntime:
     def analyze_with_llm_now(self) -> Dict[str, Any]:
         with self._lock:
             ctx = self._latest_tick_objs
+            fresh_tab = self._tab_jpeg_bytes if (time.monotonic() - self._tab_jpeg_mono) <= 45.0 else None
         if ctx is None:
             return {"ok": False, "error": "当前暂无对局画面数据，请先进入演示模式或实时对局"}
         gs, snap, frame = ctx
@@ -564,6 +642,7 @@ class CoachRuntime:
             fallback_frame=frame,
             hud=snap.hud,
             enemy_flashes=snap.enemy_flashes,
+            tab_jpeg_bytes=fresh_tab,
         )
         return {
             "ok": not bool(advice.error),
@@ -642,9 +721,59 @@ class CoachRuntime:
 
                 else:  # live mode
                     now = time.monotonic()
-                    if (now - self._last_api_poll) >= self.config.live_api.poll_interval_sec:
+                    tab_held = _is_tab_key_down()
+                    should_poll = (now - self._last_api_poll) >= self.config.live_api.poll_interval_sec or (
+                        tab_held and (now - self._last_tab_capture_mono) >= 4.0
+                    )
+                    if should_poll:
                         self._last_api_poll = now
-                        self._cached_live_state = self.live_api.poll()
+                        polled = self.live_api.poll()
+                        if polled is None:
+                            if self._active_match_key:
+                                logger.info("上一场对局已结束，已重置状态并继续监听新对局...")
+                                self._active_match_key = ""
+                                self._last_live_game_time = 0.0
+                                self._tab_captured_at = None
+                                self._tab_preview_b64 = None
+                                self._tab_jpeg_bytes = None
+                                self._tab_jpeg_mono = 0.0
+                                self.tracker.reset()
+                                self.coordinator.reset_state()
+                            self._cached_live_state = None
+                        else:
+                            new_key = _build_live_match_key(polled)
+                            is_new_match = (
+                                (not self._active_match_key)
+                                or (new_key != self._active_match_key)
+                                or (polled.game_time + 15.0 < self._last_live_game_time)
+                            )
+                            if is_new_match:
+                                ap = polled.active_player()
+                                champ_nm = ap.zh_name if ap else "中单"
+                                logger.info("检测到新对局开始（自动识别英雄：%s Lv.%d），已重置全部模型", champ_nm, polled.effective_active_level())
+                                self._active_match_key = new_key
+                                self._tab_captured_at = None
+                                self._tab_preview_b64 = None
+                                self._tab_jpeg_bytes = None
+                                self._tab_jpeg_mono = 0.0
+                                self.tracker.reset()
+                                self.coordinator.reset_state()
+                            self._last_live_game_time = float(polled.game_time)
+                            self._cached_live_state = polled
+
+                    # When player presses Tab in-game, capture the scoreboard crop for dashboard & Gemini VLM!
+                    if (
+                        tab_held
+                        and self._cached_live_state is not None
+                        and (now - self._last_tab_capture_mono) >= 4.0
+                    ):
+                        self._last_tab_capture_mono = now
+                        tab_jpg, tab_b64 = _capture_tab_scoreboard_crop(self.config.capture.monitor_index)
+                        if tab_jpg or tab_b64:
+                            self._tab_captured_at = round(float(self._cached_live_state.game_time), 1)
+                            self._tab_jpeg_bytes = tab_jpg
+                            self._tab_jpeg_mono = now
+                            self._tab_preview_b64 = tab_b64
 
                     frame = self.screen_source.grab()
                     ab_frame, tm_frame = (
@@ -659,7 +788,7 @@ class CoachRuntime:
                         ab_prev = self.coordinator.hud_scanner._encode_ability_preview(ab_frame)
                         tm_prev = self.coordinator.hud_scanner._encode_teammates_preview(tm_frame)
                         with self._lock:
-                            self._status_message = "等待英雄联盟对局启动（未检测到 127.0.0.1:2999，可在左侧先校准小地图与HUD区域）"
+                            self._status_message = "等待新对局启动（自动监听 127.0.0.1:2999，进入游戏后自动识别英雄与双方阵容）"
                             self._latest_tick_objs = None
                             self._latest_snapshot = {
                                 "waiting_for_game": True,
@@ -670,19 +799,29 @@ class CoachRuntime:
                                 },
                             }
                     else:
+                        fresh_tab_jpg = (
+                            self._tab_jpeg_bytes
+                            if (self._tab_jpeg_bytes is not None and (now - self._tab_jpeg_mono) <= 45.0)
+                            else None
+                        )
                         snap, alerts = self.coordinator.process_tick(
                             self._cached_live_state,
                             frame,
                             include_preview=True,
                             ability_frame=ab_frame,
                             teammates_frame=tm_frame,
+                            tab_captured_at=self._tab_captured_at,
+                            tab_preview_b64=self._tab_preview_b64,
+                            tab_jpeg_bytes=fresh_tab_jpg,
                         )
+                        ap = self._cached_live_state.active_player()
+                        auto_hero = f"{ap.zh_name} Lv.{self._cached_live_state.effective_active_level()}" if ap else "已自动识别"
                         self._publish(
                             self._cached_live_state,
                             frame,
                             snap,
                             alerts,
-                            status="实时对局已连接（Live Client API + 小地图 + 技能CD/队友血量）",
+                            status=f"实时对局已连接（自动识别：{auto_hero} · 双方出装/Tab 阵容实时同步中）",
                         )
             except Exception as exc:
                 logger.exception("Runtime tick error: %s", exc)

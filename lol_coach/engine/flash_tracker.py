@@ -52,17 +52,23 @@ class EnemyFlashTracker:
         self,
         role: str,
         game_time: Optional[float] = None,
-        cooldown_sec: float = FLASH_BASE_COOLDOWN,
+        cooldown_sec: Optional[float] = None,
         used_ago_sec: float = 0.0,
     ) -> Optional[EnemyFlashTimer]:
-        """Record that the enemy in `role` just used Flash (starts 300s countdown)."""
+        """Record that the enemy in `role` just used Flash (auto-adjusts CD for Lucidity Boots from Tab)."""
         role_key = role.strip().upper()
         if role_key not in ROLE_ORDER:
             return None
         with self._lock:
             t = self._last_game_time if game_time is None else float(game_time)
             used_at = max(0.0, t - max(0.0, float(used_ago_sec)))
-            cd = max(30.0, float(cooldown_sec))
+            enemy = self._last_enemies_by_role.get(role_key)
+            if cooldown_sec is None:
+                # Auto-deduct Summoner Spell Haste from Lucidity Boots (+10 haste -> ~273s)
+                haste = 10.0 if (enemy is not None and enemy.has_lucidity_boots) else 0.0
+                cd = round(FLASH_BASE_COOLDOWN / (1.0 + haste / 100.0), 1)
+            else:
+                cd = max(30.0, float(cooldown_sec))
             ready_at = used_at + cd
             self._records[role_key] = {
                 "used_at": used_at,
@@ -71,7 +77,6 @@ class EnemyFlashTracker:
                 "warned_soon": False,
                 "warned_ready": False,
             }
-            enemy = self._last_enemies_by_role.get(role_key)
             if enemy is None:
                 return None
             return self._build_item(enemy, role_key, t)
@@ -159,6 +164,13 @@ class EnemyFlashTracker:
     def _build_item(self, enemy: PlayerInfo, role_key: str, t: float) -> EnemyFlashTimer:
         role_zh = ROLE_ZH.get(role_key, role_key)
         hotkey = ROLE_HOTKEY.get(role_key, "")
+        hints: List[str] = []
+        if enemy.has_lucidity_boots:
+            hints.append("明朗鞋273s")
+        if enemy.has_inspiration_tree:
+            hints.append("启迪系")
+        cd_hint = "+".join(hints)
+
         if not enemy.has_flash:
             return EnemyFlashTimer(
                 champ_id=enemy.champ_id,
@@ -168,6 +180,7 @@ class EnemyFlashTracker:
                 has_flash=False,
                 status="NO_FLASH",
                 hotkey=hotkey,
+                cd_hint=cd_hint,
             )
 
         rec = self._records.get(role_key)
@@ -180,6 +193,7 @@ class EnemyFlashTracker:
                 has_flash=True,
                 status="READY",
                 hotkey=hotkey,
+                cd_hint=cd_hint,
             )
 
         rem = max(0.0, float(rec["ready_at"]) - t)
@@ -196,4 +210,5 @@ class EnemyFlashTracker:
             remaining_sec=round(rem, 1),
             cooldown_total=float(rec["cooldown_total"]),
             hotkey=hotkey,
+            cd_hint=cd_hint,
         )

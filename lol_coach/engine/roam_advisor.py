@@ -220,6 +220,31 @@ def _evaluate_lane(
             else:
                 reasons.append(f"敌方{t_ef.zh_name}闪现冷却中（剩{int(t_ef.remaining_sec)}s），抓{lane_zh}极易击杀")
 
+    # 5e) Tab Scoreboard item spikes, defensive actives & fed-laner danger check
+    if ally_mid is not None and enemy_laners:
+        max_enemy_items = max(e.completed_items for e in enemy_laners)
+        fed_enemy = next(
+            (
+                e for e in enemy_laners
+                if (e.kills - e.deaths) >= 3
+                and (e.completed_items > ally_mid.completed_items or e.level >= ally_mid.level + 1)
+            ),
+            None,
+        )
+        if fed_enemy is not None and not ally_jg_nearby:
+            score -= 14.0
+            reasons.append(
+                f"敌方{lane_zh}{fed_enemy.zh_name}过肥({fed_enemy.kills}/{fed_enemy.deaths}, {fed_enemy.completed_items}件成装)，单人抓边防被反杀"
+            )
+        elif ally_mid.completed_items > max_enemy_items and ally_mid.completed_items >= 1:
+            score += 8.0
+            reasons.append(f"我方中单成装领先({ally_mid.completed_items}件)，抓{lane_zh}伤害爆发充足")
+
+        defensive_enemy = next((e for e in enemy_laners if e.has_defensive_active), None)
+        if defensive_enemy is not None:
+            score -= 7.0
+            reasons.append(f"敌方{defensive_enemy.zh_name}已有金身/保命装，越塔慎防被拖时间")
+
     # 6) Own health / early game guardrails
     hp_threshold = 0.42 if mid_prof.champ_id == "Kled" else 0.50
     if game_state.active_vitals.hp_ratio < hp_threshold:
@@ -262,7 +287,7 @@ def _evaluate_lane(
         recommended=recommended,
         enemy_overextended=overextended,
         ally_jg_nearby=ally_jg_nearby,
-        reasons=reasons[:4],
+        reasons=reasons[:6],
         callout=callout,
     )
 

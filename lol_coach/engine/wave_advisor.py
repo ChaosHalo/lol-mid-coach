@@ -154,6 +154,31 @@ def evaluate_wave_decision(
             callout=f"第{w_num}波建议控线防抓，{gank.lean_label}",
         )
 
+    # 6b) Tab Scoreboard matchup deficit guard: if enemy mid is far ahead in items/levels, avoid over-pushing!
+    if (
+        ally_mid is not None
+        and enemy_mid is not None
+        and not enemy_mid.is_dead
+        and (
+            enemy_mid.completed_items > ally_mid.completed_items
+            or (enemy_mid.level - ally_mid.level) >= 2
+        )
+        and gank.level != "LOW"
+    ):
+        reasons.append(
+            f"敌方中单{enemy_mid.zh_name}装备/等级领先(Lv.{enemy_mid.level}, {enemy_mid.completed_items}件成装)"
+        )
+        reasons.append("先控线稳健发育或等打野/补出关键成装后再强行换血")
+        return WaveDecision(
+            action="FREEZE_HOLD",
+            label="对位劣势 · 控线稳发育",
+            urgency="MEDIUM",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"对面中单领先装备或等级，第{w_num}波稳健控线防单杀",
+        )
+
     # 7) Early wave 1-2 Lv2 push vs Wave 3 cannon bounce
     if w_num in (1, 2):
         if ally_prof.waveclear >= enemy_prof.waveclear - 0.05:

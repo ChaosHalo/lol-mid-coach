@@ -20,8 +20,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--mode",
         choices=("demo", "live", "video"),
-        default="demo",
-        help="运行模式：demo=中单实战模拟演示（默认），live=实时对局，video=离线录像分析",
+        default="live",
+        help="运行模式：live=实时对局自动监听（默认），demo=中单实战模拟演示，video=离线录像分析",
     )
     parser.add_argument(
         "--video",

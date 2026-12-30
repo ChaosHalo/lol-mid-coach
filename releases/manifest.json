@@ -1,11 +1,11 @@
 {
-  "version": "0.5.1",
+  "version": "0.6.0",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "v0.5.1: 自动检测实时对局切换LIVE模式、修复未学R大招误提示、2Hz实时同步、修复克烈怒气与D/F召唤师技能顺序及切模式旧数据残留",
-  "zip_filename": "update_v0.5.1.zip",
-  "zip_size": 115935,
-  "sha256": "ce929ca316b7f4d4b3b946660abc4ca4eff70c6843c21624350a28b747ceae51",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.5.1.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.5.1/LoL-Mid-Coach-v0.5.1-Portable.zip"
+  "changelog": "v0.6.0: 默认LIVE模式自动发现新开对局并重置状态、4层自动识别本局英雄(无需手选)、实时采集双方10人Tab阵容/出装/战绩/符文及按Tab截图同步并接入防抓/抓边/兵线/明朗鞋闪现CD与AI慢脑",
+  "zip_filename": "update_v0.6.0.zip",
+  "zip_size": 123227,
+  "sha256": "0c114c926ba668345d3f8bf69808c66acbce8eb07a45a7315ae8cf769b5ad01c",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.6.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.6.0/LoL-Mid-Coach-v0.6.0-Portable.zip"
 }

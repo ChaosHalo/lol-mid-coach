@@ -416,6 +416,24 @@
     .flash-card.soon .flash-timer { color: #fca5a5; }
     .flash-sub-btns { display: flex; gap: 4px; justify-content: center; }
     .flash-sub-btns button { font-size: 10px; padding: 2px 5px; }
+    .auto-champ-pill {
+      background: rgba(20, 83, 45, 0.35);
+      border: 1px solid rgba(34, 197, 94, 0.65);
+      color: #86efac;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      display: none;
+    }
+    .sb-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    .sb-table th, .sb-table td { padding: 5px 4px; border-bottom: 1px solid #1b2840; vertical-align: middle; }
+    .sb-table th { color: var(--muted); font-weight: 600; font-size: 11px; }
+    .sb-items { color: #cbd5e1; font-size: 10px; line-height: 1.35; }
+    .sb-diff-pos { color: #4ade80; font-weight: 700; }
+    .sb-diff-neg { color: #f87171; font-weight: 700; }
+    .sb-diff-eq { color: var(--muted); }
+    .sb-me { color: #facc15; }
   </style>
 </head>
 <body>
@@ -423,11 +441,13 @@
     <div class="brand">
       <h1>LoL 中单实时宏观助手</h1>
       <span class="pill" id="versionBadge">v0.1.0</span>
-      <span class="pill" id="modeBadge">DEMO</span>
+      <span class="pill" id="modeBadge">LIVE</span>
       <span class="pill" id="clockBadge">00:00</span>
+      <span class="auto-champ-pill" id="autoChampBadge">🔍 等待对局自动识别英雄...</span>
     </div>
     <div class="controls">
-      <span id="champSwitcher" style="display:inline-flex;gap:4px;margin-right:4px;">
+      <span id="champSwitcher" style="display:none;align-items:center;gap:4px;margin-right:4px;">
+        <span style="font-size:11px;color:var(--muted);">演示模拟:</span>
         <button id="btnChampKled" onclick="switchDemoChamp('Kled')">克烈</button>
         <button id="btnChampGalio" onclick="switchDemoChamp('Galio')">加里奥</button>
         <button id="btnChampPantheon" onclick="switchDemoChamp('Pantheon')">潘森</button>
@@ -570,6 +590,23 @@
           <span style="font-size:11px;color:var(--gold);">剩 30 秒自动预警</span>
         </h2>
         <div class="flash-grid" id="enemyFlashGrid"></div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>双方阵容与出装对位（自动采集 · 按 Tab 同步截图）</span>
+          <span id="scoreboardMeta" style="font-size:11px;color:var(--accent);">--</span>
+        </h2>
+        <table class="sb-table">
+          <thead>
+            <tr><th>我方</th><th>战绩/装备</th><th style="text-align:center;">对位</th><th>敌方</th><th>战绩/装备</th></tr>
+          </thead>
+          <tbody id="scoreboardBody"></tbody>
+        </table>
+        <details id="tabPreviewWrap" style="display:none;margin-top:8px;font-size:11px;color:var(--muted);">
+          <summary id="tabPreviewSummary" style="cursor:pointer;color:#93c5fd;">查看最近按 Tab 采集的游戏面板截图</summary>
+          <img id="tabPreviewImg" class="hud-preview-img" alt="Tab 面板截图" />
+        </details>
       </div>
 
       <div class="card">
@@ -841,7 +878,7 @@
       await fetch('/api/flash/mark', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ role, cooldown_sec: 300.0, used_ago_sec: 0.0 })
+        body: JSON.stringify({ role, used_ago_sec: 0.0 })
       });
     }
 
@@ -1417,11 +1454,17 @@
         llmBtn.classList.remove('ai-on');
         aiTag.textContent = '未开启（可接入 Gemini/千问/DeepSeek/Ollama）';
       }
-      document.getElementById('modeBadge').textContent = (payload.mode || 'demo').toUpperCase();
+      document.getElementById('modeBadge').textContent =
+        payload.mode === 'live' ? 'LIVE 实时' : (payload.mode === 'demo' ? 'DEMO 演示' : (payload.mode || '').toUpperCase());
       document.getElementById('btnDemo').classList.toggle('active', payload.mode === 'demo');
       document.getElementById('btnLive').classList.toggle('active', payload.mode === 'live');
       const switcher = document.getElementById('champSwitcher');
       switcher.style.display = payload.mode === 'demo' ? 'inline-flex' : 'none';
+      const autoPill = document.getElementById('autoChampBadge');
+      autoPill.style.display = payload.mode === 'live' ? 'inline-block' : 'none';
+      if (payload.mode === 'live' && (!payload.snapshot || payload.snapshot.waiting_for_game)) {
+        autoPill.textContent = '🔍 等待新对局自动识别英雄...';
+      }
       for (const cid of ['Kled', 'Galio', 'Pantheon']) {
         const el = document.getElementById(`btnChamp${cid}`);
         if (el) el.classList.toggle('active', payload.demo_champion === cid);
@@ -1469,8 +1512,14 @@
 
       document.getElementById('clockBadge').textContent = fmtTime(gs.game_time);
       const activeP = (gs.players || []).find(p => p.is_active_player) || {};
+      const roleNameMap = { TOP: '上单', JUNGLE: '打野', MIDDLE: '中单', BOTTOM: '下路', UTILITY: '辅助' };
+      if (payload.mode === 'live') {
+        const autoPill = document.getElementById('autoChampBadge');
+        const rName = roleNameMap[activeP.role] || '中单';
+        autoPill.textContent = `⚡ 自动识别本局：${activeP.zh_name || '--'} Lv.${activeP.level || 1} (${rName})`;
+      }
       document.getElementById('perfText').textContent =
-        `CV 耗时: ${mm.frame_ms} ms | 我方中单: ${activeP.zh_name || '--'} Lv.${activeP.level || 1} (${gs.ally_team === 'ORDER' ? '蓝色方' : '红色方'})`;
+        `CV 耗时: ${mm.frame_ms} ms | 我方英雄: ${activeP.zh_name || '--'} Lv.${activeP.level || 1} (${gs.ally_team === 'ORDER' ? '蓝色方' : '红色方'})`;
       document.getElementById('detCount').textContent = `敌${mm.detected_enemies} / 友${mm.detected_allies}`;
 
       // Three-lane wave bars
@@ -1647,9 +1696,49 @@
           return `<div class="flash-card">
             <div><strong>${ef.zh_name}</strong> <span style="color:var(--muted);">${shortRole}</span></div>
             <button class="flash-main-btn" onclick="markEnemyFlash('${ef.role}')">⚡ 交闪</button>
-            <div style="font-size:10px;color:var(--muted);">快捷键 ${ef.hotkey}</div>
+            <div style="font-size:10px;color:${ef.cd_hint ? '#facc15' : 'var(--muted)'};">${ef.cd_hint ? ef.cd_hint + ' · ' : ''}${ef.hotkey}</div>
           </div>`;
         }).join('');
+      }
+
+      // 5v5 Tab Scoreboard & Items Comparison
+      if (snap.scoreboard) {
+        const sb = snap.scoreboard;
+        const tDiff = sb.team_power_diff || 0;
+        const diffTxt = tDiff >= 2.5 ? `我方整体领先 +${tDiff.toFixed(1)}` : (tDiff <= -2.5 ? `敌方整体领先 ${tDiff.toFixed(1)}` : '双方整体均势');
+        const tabTxt = sb.tab_captured_at !== null && sb.tab_captured_at !== undefined
+          ? ` · Tab已同步(${fmtTime(sb.tab_captured_at)})`
+          : ' · 自动实时采集';
+        document.getElementById('scoreboardMeta').textContent = `${diffTxt}${tabTxt}`;
+
+        const roles5 = ['TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'];
+        const rShort5 = { TOP: '上', JUNGLE: '野', MIDDLE: '中', BOTTOM: '下', UTILITY: '辅' };
+        const aByRole = {};
+        const eByRole = {};
+        for (const r of (sb.allies || [])) if (!aByRole[r.role]) aByRole[r.role] = r;
+        for (const r of (sb.enemies || [])) if (!eByRole[r.role]) eByRole[r.role] = r;
+        document.getElementById('scoreboardBody').innerHTML = roles5.map(rk => {
+          const a = aByRole[rk];
+          const e = eByRole[rk];
+          const aName = a ? `<strong class="${a.is_active_player ? 'sb-me' : ''}">${a.is_active_player ? '★' : ''}${a.zh_name}</strong><div style="color:var(--muted);font-size:10px;">Lv.${a.level}${a.keystone ? '·' + a.keystone : ''}</div>` : '--';
+          const aStat = a ? `<div>${a.kills}/${a.deaths}/${a.assists} · ${a.cs}刀</div><div class="sb-items">${(a.items || []).slice(0, 3).join(' / ') || '无成装'}</div>` : '--';
+          const eName = e ? `<strong>${e.zh_name}</strong><div style="color:var(--muted);font-size:10px;">Lv.${e.level}${e.keystone ? '·' + e.keystone : ''}</div>` : '--';
+          const eStat = e ? `<div>${e.kills}/${e.deaths}/${e.assists} · ${e.cs}刀</div><div class="sb-items">${(e.items || []).slice(0, 3).join(' / ') || '无成装'}</div>` : '--';
+          const dVal = ((a ? a.power_score : 0) - (e ? e.power_score : 0));
+          const dCls = dVal >= 2.0 ? 'sb-diff-pos' : (dVal <= -2.0 ? 'sb-diff-neg' : 'sb-diff-eq');
+          const dLbl = dVal >= 2.0 ? `${rShort5[rk]}优` : (dVal <= -2.0 ? `${rShort5[rk]}劣` : `${rShort5[rk]}平`);
+          return `<tr><td>${aName}</td><td>${aStat}</td><td style="text-align:center;" class="${dCls}">${dLbl}</td><td>${eName}</td><td>${eStat}</td></tr>`;
+        }).join('');
+
+        const tabWrap = document.getElementById('tabPreviewWrap');
+        if (sb.tab_preview_b64) {
+          tabWrap.style.display = 'block';
+          document.getElementById('tabPreviewSummary').textContent =
+            `查看按 Tab 采集的面板截图（${fmtTime(sb.tab_captured_at || 0)} · 已同步给 AI）`;
+          document.getElementById('tabPreviewImg').src = `data:image/jpeg;base64,${sb.tab_preview_b64}`;
+        } else {
+          tabWrap.style.display = 'none';
+        }
       }
 
       // Enemy Tracking Table

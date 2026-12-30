@@ -161,6 +161,7 @@ class DualBrainCoach:
         fallback_frame: Optional[np.ndarray] = None,
         hud: Optional[HUDSnapshot] = None,
         enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
+        tab_jpeg_bytes: Optional[bytes] = None,
     ) -> None:
         """Non-blocking hook called every Fast-Brain tick to trigger opening plan / periodic analysis."""
         if not self.config.enabled or not self.client.is_ready():
@@ -203,7 +204,19 @@ class DualBrainCoach:
         if trigger_tactical:
             threading.Thread(
                 target=self._run_tactical_analysis,
-                args=(game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame, hud, enemy_flashes),
+                args=(
+                    game_state,
+                    minimap,
+                    wave_clock,
+                    gank,
+                    wave,
+                    roam_top,
+                    roam_bot,
+                    fallback_frame,
+                    hud,
+                    enemy_flashes,
+                    tab_jpeg_bytes,
+                ),
                 name="llm-tactical",
                 daemon=True,
             ).start()
@@ -220,6 +233,7 @@ class DualBrainCoach:
         fallback_frame: Optional[np.ndarray] = None,
         hud: Optional[HUDSnapshot] = None,
         enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
+        tab_jpeg_bytes: Optional[bytes] = None,
     ) -> AITacticalAdvice:
         """Run an immediate synchronous tactical analysis (invoked by the dashboard '立即AI决策' button)."""
         if not self.client.is_ready():
@@ -231,7 +245,17 @@ class DualBrainCoach:
             self._tactical_in_flight = True
             self._last_tactical_mono = time.monotonic()
         return self._run_tactical_analysis(
-            game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame, hud, enemy_flashes
+            game_state,
+            minimap,
+            wave_clock,
+            gank,
+            wave,
+            roam_top,
+            roam_bot,
+            fallback_frame,
+            hud,
+            enemy_flashes,
+            tab_jpeg_bytes,
         )
 
     @staticmethod
@@ -285,6 +309,7 @@ class DualBrainCoach:
         fallback_frame: Optional[np.ndarray],
         hud: Optional[HUDSnapshot] = None,
         enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
+        tab_jpeg_bytes: Optional[bytes] = None,
     ) -> AITacticalAdvice:
         try:
             ally_mid = gs.active_player()
@@ -300,7 +325,19 @@ class DualBrainCoach:
                     st = f"迷雾消失{int(tr.missing_seconds(gs.game_time))}秒(最后在{tr.zone})"
                 else:
                     st = "未露头"
-                enemy_lines.append(f"{p.role}:{p.zh_name} Lv.{p.level} {st}")
+                items_str = f" 装备[{','.join(p.items[:3])}]" if p.items else ""
+                ks_str = f"({p.keystone})" if p.keystone else ""
+                enemy_lines.append(
+                    f"{p.role}:{p.zh_name}{ks_str} Lv.{p.level} {p.kills}/{p.deaths}/{p.assists} {p.cs}刀{items_str} {st}"
+                )
+
+            ally_tab_lines: List[str] = []
+            for p in gs.allies():
+                items_str = f" 装备[{','.join(p.items[:3])}]" if p.items else ""
+                ks_str = f"({p.keystone})" if p.keystone else ""
+                ally_tab_lines.append(
+                    f"{p.role}:{p.zh_name}{ks_str} Lv.{p.level} {p.kills}/{p.deaths}/{p.assists} {p.cs}刀{items_str}"
+                )
 
             hud_section = ""
             if hud is not None:
@@ -360,15 +397,18 @@ class DualBrainCoach:
                 f"{hud_section}"
                 f"{flash_section}"
                 f"三路兵线进度(0己方塔~100敌方塔): 上{int(mm.waves.top*100)}% 中{int(mm.waves.mid*100)}% 下{int(mm.waves.bot*100)}%\n"
-                f"敌方状态: {'; '.join(enemy_lines)}\n"
+                f"我方Tab阵容战绩: {'; '.join(ally_tab_lines)}\n"
+                f"敌方Tab阵容战绩与动向: {'; '.join(enemy_lines)}\n"
                 f"本地快脑参考: 被Gank风险{int(gank.probability)}%({gank.lean_label}), "
                 f"兵线建议={wave.label}, 抓上{int(roam_top.score)}分/抓下{int(roam_bot.score)}分。\n"
-                "请结合画面（如有）与自身技能CD/队友血量状态，给出当前最精准的中单决策 JSON。"
+                "请结合画面（如有）与双方Tab阵容装备战绩、自身技能CD/队友血量状态，给出当前最精准的中单决策 JSON。"
             )
 
             img_bytes: Optional[bytes] = None
             if self.client.supports_vision():
-                if gs.source == "live":
+                if tab_jpeg_bytes:
+                    img_bytes = tab_jpeg_bytes
+                elif gs.source == "live":
                     img_bytes = capture_main_screen_jpeg(self.monitor_index)
                 if img_bytes is None:
                     img_bytes = encode_frame_jpeg(fallback_frame)

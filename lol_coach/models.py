@@ -41,6 +41,17 @@ class PlayerInfo:
     is_active_player: bool = False
     has_flash: bool = True
     has_teleport: bool = False
+    is_bot: bool = False
+    items: List[str] = field(default_factory=list)
+    item_ids: List[int] = field(default_factory=list)
+    completed_items: int = 0
+    has_lucidity_boots: bool = False
+    has_defensive_active: bool = False
+    has_control_ward: bool = False
+    keystone: str = ""
+    has_inspiration_tree: bool = False
+    ward_score: float = 0.0
+    power_score: float = 0.0
 
 
 @dataclass
@@ -346,6 +357,40 @@ class EnemyFlashTimer:
     remaining_sec: float = 0.0
     cooldown_total: float = 300.0
     hotkey: str = ""               # "Alt+1" .. "Alt+5"
+    cd_hint: str = ""              # e.g. "明朗鞋273s"
+
+
+@dataclass
+class ScoreboardRow:
+    champ_id: str
+    zh_name: str
+    team: str
+    role: str
+    role_zh: str
+    level: int = 1
+    kills: int = 0
+    deaths: int = 0
+    assists: int = 0
+    cs: int = 0
+    is_dead: bool = False
+    is_active_player: bool = False
+    keystone: str = ""
+    items: List[str] = field(default_factory=list)
+    completed_items: int = 0
+    has_defensive_active: bool = False
+    has_lucidity_boots: bool = False
+    power_score: float = 0.0
+
+
+@dataclass
+class TabScoreboardSnapshot:
+    game_time: float = 0.0
+    allies: List[ScoreboardRow] = field(default_factory=list)
+    enemies: List[ScoreboardRow] = field(default_factory=list)
+    lane_diffs: Dict[str, float] = field(default_factory=dict)  # TOP / JUNGLE / MIDDLE / BOTTOM
+    team_power_diff: float = 0.0
+    tab_captured_at: Optional[float] = None
+    tab_preview_b64: Optional[str] = None
 
 
 @dataclass
@@ -364,6 +409,7 @@ class CoachSnapshot:
     hud: Optional[HUDSnapshot] = None
     guide: Optional[TacticalGuide] = None
     enemy_flashes: List[EnemyFlashTimer] = field(default_factory=list)
+    scoreboard: Optional[TabScoreboardSnapshot] = None
     opening_plan: Optional[OpeningMatchupPlan] = None
     ai_advice: Optional[AITacticalAdvice] = None
 

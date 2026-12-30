@@ -9,16 +9,81 @@ import cv2
 import numpy as np
 
 from lol_coach.config import AppConfig
-from lol_coach.engine.flash_tracker import EnemyFlashTracker
+from lol_coach.engine.flash_tracker import ROLE_ORDER, ROLE_ZH, EnemyFlashTracker
 from lol_coach.engine.gank_model import evaluate_gank_risk
 from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
 from lol_coach.engine.tactical_guide import evaluate_tactical_guide
 from lol_coach.engine.wave_advisor import evaluate_wave_decision
 from lol_coach.engine.wave_clock import compute_wave_clock
 from lol_coach.llm.brain import DualBrainCoach
-from lol_coach.models import CoachSnapshot, GameState, HUDSnapshot, VoiceAlert
+from lol_coach.models import (
+    CoachSnapshot,
+    GameState,
+    HUDSnapshot,
+    PlayerInfo,
+    ScoreboardRow,
+    TabScoreboardSnapshot,
+    VoiceAlert,
+)
 from lol_coach.vision.hud_scanner import HUDScanner
 from lol_coach.vision.minimap_tracker import MinimapTracker
+
+
+def _build_scoreboard_snapshot(
+    game_state: GameState,
+    tab_captured_at: Optional[float] = None,
+    tab_preview_b64: Optional[str] = None,
+) -> TabScoreboardSnapshot:
+    role_idx = {r: i for i, r in enumerate(ROLE_ORDER)}
+
+    def _to_row(p: PlayerInfo) -> ScoreboardRow:
+        return ScoreboardRow(
+            champ_id=p.champ_id,
+            zh_name=p.zh_name,
+            team=p.team,
+            role=p.role,
+            role_zh=ROLE_ZH.get(p.role, p.role),
+            level=p.level,
+            kills=p.kills,
+            deaths=p.deaths,
+            assists=p.assists,
+            cs=p.cs,
+            is_dead=p.is_dead,
+            is_active_player=p.is_active_player,
+            keystone=p.keystone,
+            items=list(p.items[:6]),
+            completed_items=p.completed_items,
+            has_defensive_active=p.has_defensive_active,
+            has_lucidity_boots=p.has_lucidity_boots,
+            power_score=p.power_score,
+        )
+
+    allies = sorted((_to_row(p) for p in game_state.allies()), key=lambda r: role_idx.get(r.role, 9))
+    enemies = sorted((_to_row(p) for p in game_state.enemies()), key=lambda r: role_idx.get(r.role, 9))
+
+    ally_map = {r.role: r for r in allies}
+    enemy_map = {r.role: r for r in enemies}
+    lane_diffs: Dict[str, float] = {}
+    for lane, roles in (
+        ("TOP", ("TOP",)),
+        ("JUNGLE", ("JUNGLE",)),
+        ("MIDDLE", ("MIDDLE",)),
+        ("BOTTOM", ("BOTTOM", "UTILITY")),
+    ):
+        a_sum = sum(ally_map[r].power_score for r in roles if r in ally_map)
+        e_sum = sum(enemy_map[r].power_score for r in roles if r in enemy_map)
+        lane_diffs[lane] = round(a_sum - e_sum, 2)
+
+    team_diff = round(sum(r.power_score for r in allies) - sum(r.power_score for r in enemies), 2)
+    return TabScoreboardSnapshot(
+        game_time=round(game_state.game_time, 1),
+        allies=allies,
+        enemies=enemies,
+        lane_diffs=lane_diffs,
+        team_power_diff=team_diff,
+        tab_captured_at=tab_captured_at,
+        tab_preview_b64=tab_preview_b64,
+    )
 
 
 class CoachCoordinator:
@@ -44,6 +109,7 @@ class CoachCoordinator:
         self._last_obj_notified: Optional[str] = None
 
     def reset_state(self) -> None:
+        self._alerts_log.clear()
         self._last_gank_level = "LOW"
         self._last_wave_key = ""
         self._last_roam_lane = None
@@ -60,6 +126,9 @@ class CoachCoordinator:
         include_preview: bool = True,
         ability_frame: Optional[np.ndarray] = None,
         teammates_frame: Optional[np.ndarray] = None,
+        tab_captured_at: Optional[float] = None,
+        tab_preview_b64: Optional[str] = None,
+        tab_jpeg_bytes: Optional[bytes] = None,
     ) -> Tuple[CoachSnapshot, List[VoiceAlert]]:
         minimap_snap = self.tracker.update(minimap_frame, game_state)
         hud_snap: Optional[HUDSnapshot] = None
@@ -126,8 +195,15 @@ class CoachCoordinator:
                 fallback_frame=minimap_frame,
                 hud=hud_snap,
                 enemy_flashes=enemy_flashes,
+                tab_jpeg_bytes=tab_jpeg_bytes,
             )
             opening_plan, ai_advice, _ = self.dual_brain.get_state()
+
+        scoreboard_snap = _build_scoreboard_snapshot(
+            game_state,
+            tab_captured_at=tab_captured_at,
+            tab_preview_b64=tab_preview_b64 if include_preview else None,
+        )
 
         guide = evaluate_tactical_guide(
             game_state=game_state,
@@ -170,6 +246,7 @@ class CoachCoordinator:
             hud=hud_snap,
             guide=guide,
             enemy_flashes=enemy_flashes,
+            scoreboard=scoreboard_snap,
             opening_plan=opening_plan,
             ai_advice=ai_advice,
         )

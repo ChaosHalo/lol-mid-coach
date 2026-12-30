@@ -303,7 +303,12 @@ def evaluate_tactical_guide(
     # 3) Ultra-Compact On-Screen Top Banner Strings
     # ------------------------------------------------------------------
     primary_ward = wards[0] if wards else None
-    ward_tag = f"插眼:{primary_ward.name}({'真眼' if primary_ward.ward_type == 'CONTROL' else '饰品眼'})" if primary_ward else ""
+    has_cward_bag = bool(ally_mid and ally_mid.has_control_ward)
+    if primary_ward:
+        wtype_txt = "包里有真眼!" if (primary_ward.ward_type == "CONTROL" and has_cward_bag) else ("真眼" if primary_ward.ward_type == "CONTROL" else "饰品眼")
+        ward_tag = f"插眼:{primary_ward.name}({wtype_txt})"
+    else:
+        ward_tag = ""
     mode_tag = "实时" if game_state.source == "live" else ("录像" if game_state.source == "video" else "演示")
     sec_i = max(0, int(game_state.game_time))
     clock_str = f"{sec_i // 60:02d}:{sec_i % 60:02d}"

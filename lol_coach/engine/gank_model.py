@@ -211,7 +211,7 @@ def evaluate_gank_risk(
     else:
         pos_mult = 0.92
 
-    # 4) Early clear timing spike (2:45 - 3:45) & Lv6 spike
+    # 4) Early clear timing spike (2:45 - 3:45), Lv6 spike & Tab item/KDA snowballs
     timing_bonus = 0.0
     if enemy_jg and not enemy_jg.is_dead:
         jg_prof = get_champion_profile(enemy_jg.champ_id, "JUNGLE")
@@ -221,6 +221,20 @@ def evaluate_gank_risk(
         if enemy_jg.level >= 6 and jg_prof.level6_spike >= 0.85 and combined_ganker > 0.30:
             timing_bonus += 0.08
             factors.append(f"敌方打野{enemy_jg.zh_name}已到6级，大招强抓威胁大")
+        if combined_ganker > 0.25 and (
+            (enemy_jg.kills - enemy_jg.deaths) >= 3
+            or (ally_mid is not None and enemy_jg.completed_items > ally_mid.completed_items)
+        ):
+            timing_bonus += 0.08
+            factors.append(
+                f"Tab面板显示敌方打野{enemy_jg.zh_name}发育偏肥({enemy_jg.kills}/{enemy_jg.deaths}, {enemy_jg.completed_items}件成装)，被抓容错低"
+            )
+    if enemy_mid and not enemy_mid.is_dead and ally_mid is not None and combined_ganker > 0.22:
+        if enemy_mid.completed_items > ally_mid.completed_items or (enemy_mid.level - ally_mid.level) >= 2:
+            timing_bonus += 0.06
+            factors.append(
+                f"敌方中单{enemy_mid.zh_name}等级/成装领先(Lv.{enemy_mid.level}, {enemy_mid.completed_items}件成装)，慎防被留人击杀"
+            )
 
     # 5) Ally Jungler countergank cover
     ally_jg_side = "CENTER"
@@ -313,6 +327,6 @@ def evaluate_gank_risk(
         primary_threat=primary_threat,
         danger_radius_top=round(min(1.0, danger_top), 2),
         danger_radius_bot=round(min(1.0, danger_bot), 2),
-        factors=factors[:4],
+        factors=factors[:5],
         callout=callout,
     )
