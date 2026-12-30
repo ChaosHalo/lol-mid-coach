@@ -78,10 +78,18 @@ class LLMConfigRequest(BaseModel):
     clear_api_key: bool = False
     base_url: str = ""
     model: str = ""
+    thinking_level: str = "low"
+    fallback_model: str = ""
     send_screenshot: bool = True
     opening_plan_enabled: bool = True
     auto_interval_sec: float = 35.0
     voice_announce: bool = True
+
+
+class LLMModelsFetchRequest(BaseModel):
+    provider: Optional[str] = None
+    base_url: Optional[str] = None
+    api_key: Optional[str] = None
 
 
 class OverlayConfigRequest(BaseModel):
@@ -575,6 +583,8 @@ class CoachRuntime:
             "provider": cfg.provider,
             "base_url": cfg.base_url,
             "model": cfg.model,
+            "thinking_level": cfg.thinking_level,
+            "fallback_model": cfg.fallback_model,
             "has_api_key": bool(cfg.api_key.strip()),
             "api_key_masked": mask_api_key(cfg.api_key),
             "send_screenshot": cfg.send_screenshot,
@@ -585,6 +595,22 @@ class CoachRuntime:
             "busy": busy,
             "presets": list(PROVIDER_PRESETS.values()),
         }
+
+    def fetch_llm_models(self, req: Optional[LLMModelsFetchRequest] = None) -> Dict[str, Any]:
+        cur = self.config.llm
+        prov = (req.provider.strip() if (req and req.provider) else cur.provider) or "gemini"
+        preset = PROVIDER_PRESETS.get(prov, PROVIDER_PRESETS["custom"])
+        base = (req.base_url.strip() if (req and req.base_url) else cur.base_url) or preset["default_base_url"]
+        key = (req.api_key.strip() if (req and req.api_key and req.api_key.strip()) else cur.api_key)
+        tmp_cfg = LLMConfig(
+            enabled=True,
+            provider=prov,
+            api_key=key,
+            base_url=base,
+            model=cur.model or preset["default_model"],
+            timeout_sec=12.0,
+        )
+        return LLMClient(tmp_cfg).list_models()
 
     def update_llm_config(self, req: LLMConfigRequest) -> Dict[str, Any]:
         with self._lock:
@@ -597,17 +623,22 @@ class CoachRuntime:
                 new_key = cur.api_key
 
             preset = PROVIDER_PRESETS.get(req.provider, PROVIDER_PRESETS["custom"])
+            tl = (req.thinking_level or "low").strip().lower()
+            if tl not in ("auto", "low", "medium", "high"):
+                tl = "low"
             new_cfg = LLMConfig(
                 enabled=bool(req.enabled),
                 provider=req.provider.strip() or "gemini",
                 api_key=new_key,
                 base_url=(req.base_url.strip() or preset["default_base_url"]),
                 model=(req.model.strip() or preset["default_model"]),
+                thinking_level=tl,
+                fallback_model=(req.fallback_model or "").strip(),
                 send_screenshot=bool(req.send_screenshot),
                 opening_plan_enabled=bool(req.opening_plan_enabled),
                 auto_interval_sec=max(0.0, float(req.auto_interval_sec)),
                 voice_announce=bool(req.voice_announce),
-                timeout_sec=cur.timeout_sec,
+                timeout_sec=max(20.0, float(cur.timeout_sec or 28.0)),
             )
             self.config.llm = new_cfg
             self.dual_brain.update_config(new_cfg)
@@ -1066,6 +1097,11 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
     @app.post("/api/llm/test")
     async def test_llm() -> JSONResponse:
         res = await asyncio.to_thread(runtime.test_llm_connection)
+        return JSONResponse(res)
+
+    @app.post("/api/llm/models")
+    async def fetch_llm_models(req: Optional[LLMModelsFetchRequest] = None) -> JSONResponse:
+        res = await asyncio.to_thread(runtime.fetch_llm_models, req)
         return JSONResponse(res)
 
     @app.post("/api/llm/analyze_now")

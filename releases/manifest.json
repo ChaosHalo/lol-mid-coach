@@ -1,11 +1,11 @@
 {
-  "version": "0.6.2",
+  "version": "0.7.0",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "v0.6.2: 修复走位箭头抽搐与河道眼位上下反复横跳问题（新增EMA平滑/死区锁/单帧跳变过滤/4秒箭头与8秒眼位防抖保持），Win32屏幕覆盖层升级双缓冲防闪烁+差异脏检测重绘，修复看板小地图Canvas闪屏",
-  "zip_filename": "update_v0.6.2.zip",
-  "zip_size": 127927,
-  "sha256": "8ba6bf3d5dfd6ac399fab3e940bc6e35e11a622d83d65e04c253a1d3e93c1f4e",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.6.2.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.6.2/LoL-Mid-Coach-v0.6.2-Portable.zip"
+  "changelog": "v0.7.0: 扩展全系列大模型（新增 Gemini 4 Neon/Helium/Carbon/Hydrogen、3.8 Flash、DeepSeek R1、Qwen-VL-Max 等），新增「🔄 拉取接口可用模型」、思考深度(Low/Medium/High)、备用容错模型与AI决策置信度徽章，强化王者级量化提示词",
+  "zip_filename": "update_v0.7.0.zip",
+  "zip_size": 131279,
+  "sha256": "1fbf6d7b054bbbd482260db807d38ec8d1b347ef0512ada952ec778bb915fc41",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.7.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.7.0/LoL-Mid-Coach-v0.7.0-Portable.zip"
 }

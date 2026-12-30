@@ -1,6 +1,6 @@
 {
-  "version": "0.6.2",
+  "version": "0.7.0",
   "runtime_version": 1,
   "build_date": "2026-12-31",
-  "notes": "v0.6.2: 修复走位箭头抽搐与河道眼位上下反复横跳问题（新增EMA平滑/死区锁/单帧跳变过滤/4秒箭头与8秒眼位防抖保持），Win32屏幕覆盖层升级双缓冲防闪烁+差异脏检测重绘，修复看板小地图Canvas闪屏"
+  "notes": "v0.7.0: 扩展全系列大模型（新增 Gemini 4 Neon/Helium/Carbon/Hydrogen、3.8 Flash、DeepSeek R1、Qwen-VL-Max 等），新增「🔄 拉取接口可用模型」、思考深度(Low/Medium/High)、备用容错模型与AI决策置信度徽章，强化王者级量化提示词"
 }

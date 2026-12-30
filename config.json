@@ -81,11 +81,13 @@
     "api_key": "",
     "base_url": "https://generativelanguage.googleapis.com/v1beta",
     "model": "gemini-3.5-flash-lite",
+    "thinking_level": "low",
+    "fallback_model": "gemini-3.5-flash-lite",
     "send_screenshot": true,
     "opening_plan_enabled": true,
     "auto_interval_sec": 35.0,
     "voice_announce": true,
-    "timeout_sec": 15.0
+    "timeout_sec": 28.0
   },
   "overlay": {
     "enabled": true,

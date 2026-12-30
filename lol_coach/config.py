@@ -108,11 +108,13 @@ class LLMConfig:
     api_key: str = ""
     base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     model: str = "gemini-3.5-flash-lite"
+    thinking_level: str = "low"          # auto | low | medium | high (for Gemini 4 Neon/Carbon/Hydrogen/3.x)
+    fallback_model: str = ""             # Optional fallback model when primary hits 503/429
     send_screenshot: bool = True         # Send compressed main-screen crop to vision models
     opening_plan_enabled: bool = True    # Generate 1x 0:00 matchup playbook per match
     auto_interval_sec: float = 35.0      # Periodic slow-brain analysis (0 = manual button only)
     voice_announce: bool = True          # Read short AI priority callout aloud
-    timeout_sec: float = 15.0
+    timeout_sec: float = 28.0
 
 
 @dataclass

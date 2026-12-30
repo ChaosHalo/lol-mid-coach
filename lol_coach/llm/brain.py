@@ -39,11 +39,14 @@ _OPENING_SYSTEM_PROMPT = (
 )
 
 _TACTICAL_SYSTEM_PROMPT = (
-    "你是英雄联盟王者段位中单实时语音教练。结合提供的结构化对局数据与游戏画面（如有，重点看敌方中单血量蓝量、线上小兵数量与站位），"
-    "给出立刻可执行的中单决策。只输出严格 JSON（不要多余文字）：\n"
-    '{"wave_action":"强推|控线|慢推|推线回城|推线游走|防抓后撤",'
-    '"priority_call":"一句可直接语音播报的极简指令(<=24字)",'
-    '"reasoning":["依据1(<=26字)","依据2(<=26字)"],'
+    "你是英雄联盟峡谷之巅/王者段位中单实时宏观教练。你必须严格以提供的【官方实时对局数据】为唯一事实依据"
+    "（严禁违背己方等级、R技能学习状态、双方装备/KDA、血蓝金币与敌方闪现CD；未学R绝不建议开大），"
+    "并结合游戏主画面/Tab截图（如有）判断线上兵数、血蓝消耗与站位，给出立刻可执行、高胜率的中单决策。\n"
+    "评分准则：当敌方打野位置明确、双方装备与兵线信息完整时 confidence 给 82-95；关键敌人在迷雾信息不全时给 60-80。\n"
+    "只输出严格 JSON（不要多余文字）：\n"
+    '{"wave_action":"强推|控线|慢推|推线回城|推线游走|防抓后撤|抢资源线权",'
+    '"priority_call":"一句可直接语音播报的精准指令(<=30字，包含具体目标或方向)",'
+    '"reasoning":["量化依据1(引用具体等级/装备/打野位置/闪现CD，<=32字)","量化依据2(<=32字)","量化依据3(<=32字)"],'
     '"confidence":0到100整数}'
 )
 
@@ -383,16 +386,23 @@ class DualBrainCoach:
             m = int(gs.game_time // 60)
             s = int(gs.game_time % 60)
             eff_lv = gs.effective_active_level()
+            ab_lvs = v.ability_levels or {}
+            skills_lv_str = f"Q{ab_lvs.get('Q', 0)}/W{ab_lvs.get('W', 0)}/E{ab_lvs.get('E', 0)}/R{ab_lvs.get('R', 0)}"
             ult_guard = (
-                "自身大招R已学习。\n"
+                f"自身技能加点: {skills_lv_str}（大招R已学习）。\n"
                 if gs.is_ult_learned()
-                else f"重要限制：我方当前仅Lv.{eff_lv}，大招R尚未学习(0级)，严禁建议开大/跳大/英雄登场！\n"
+                else f"重要限制：我方当前仅Lv.{eff_lv}，技能加点 {skills_lv_str}，大招R尚未学习(0级)，严禁建议开大/跳大/英雄登场！\n"
             )
+            my_items_str = ",".join(ally_mid.items[:5]) if (ally_mid and ally_mid.items) else "初始装"
+            ally_pow = sum(p.power_score for p in gs.allies())
+            enemy_pow = sum(p.power_score for p in gs.enemies())
+            pow_diff = round(ally_pow - enemy_pow, 1)
             prompt = (
                 f"时间 {m:02d}:{s:02d} | 第{wc.wave_number}波({'炮车波' if wc.is_cannon_wave else '普通波'}) | "
-                f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s)\n"
+                f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s) | 团队战力差:{pow_diff:+.1f}\n"
                 f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{eff_lv} "
-                f"血量{int(v.hp_ratio*100)}% 资源{int(v.resource_ratio*100)}%({v.resource_type}) 金币{int(v.current_gold)}g\n"
+                f"战绩{ally_mid.kills if ally_mid else 0}/{ally_mid.deaths if ally_mid else 0}/{ally_mid.assists if ally_mid else 0} "
+                f"装备[{my_items_str}] 血量{int(v.hp_ratio*100)}% 资源{int(v.resource_ratio*100)}%({v.resource_type}) 金币{int(v.current_gold)}g\n"
                 f"{ult_guard}"
                 f"{hud_section}"
                 f"{flash_section}"

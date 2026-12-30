@@ -200,3 +200,68 @@ def test_secrets_isolated_from_config_json(tmp_path) -> None:
     reloaded = AppConfig.load(cfg_path)
     assert reloaded.llm.api_key == "SUPER-SECRET-KEY-9999"
 
+
+def test_gemini_4_neon_thinking_config_list_models_and_fallback() -> None:
+    import requests
+
+    assert "gemini-4-neon" in PROVIDER_PRESETS["gemini"]["suggested_models"]
+    assert "gemini-4-carbon" in PROVIDER_PRESETS["gemini"]["suggested_models"]
+    assert "gemini-4-hydrogen" in PROVIDER_PRESETS["gemini"]["suggested_models"]
+
+    cfg = LLMConfig(
+        enabled=True,
+        provider="gemini",
+        api_key="test-key",
+        model="gemini-4-neon",
+        thinking_level="low",
+        fallback_model="gemini-3.5-flash-lite",
+    )
+    client = LLMClient(cfg)
+
+    # 1) Verify list_models sorts Gemini 4 Neon first and filters out non-chat TTS/image models
+    mock_list_resp = MagicMock()
+    mock_list_resp.raise_for_status.return_value = None
+    mock_list_resp.json.return_value = {
+        "models": [
+            {"name": "models/gemini-3.5-flash-lite", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-2.5-flash-preview-tts", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-4-neon", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }
+    client._session.get = MagicMock(return_value=mock_list_resp)
+    listed = client.list_models()
+    assert listed["ok"] is True
+    assert listed["models"][0] == "gemini-4-neon"
+    assert all("-tts" not in m for m in listed["models"])
+
+    # 2) Verify primary 429 triggers automatic fallback_model & sends thinkingConfig for Neon
+    called_payloads = []
+
+    def fake_post(url, json=None, headers=None, timeout=None):
+        called_payloads.append(json)
+        if "gemini-4-neon" in url:
+            err_resp = MagicMock()
+            err_resp.status_code = 429
+            err_resp.text = "quota exceeded"
+            raise requests.HTTPError("429", response=err_resp)
+        ok_resp = MagicMock()
+        ok_resp.raise_for_status.return_value = None
+        ok_resp.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": '{"priority_call":"推线控河道","confidence":89}'}]}}]
+        }
+        return ok_resp
+
+    client._session.post = fake_post
+    res = client.complete_json("sys", "usr")
+    assert res.ok is True
+    assert res.model == "gemini-3.5-flash-lite"
+    assert res.parsed_json["confidence"] == 89
+    assert called_payloads[0]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "LOW"}
+    assert called_payloads[0]["generationConfig"]["maxOutputTokens"] >= 2048
+
+    # test_connection() must NOT mask primary failure via fallback
+    res_test = client.test_connection()
+    assert res_test.ok is False
+    assert "429" in res_test.error
+

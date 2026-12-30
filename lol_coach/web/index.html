@@ -711,10 +711,32 @@
       <div id="llmProviderNote" style="font-size:11px;color:#93c5fd;margin-bottom:8px;"></div>
 
       <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:6px;">
-        模型名称（支持手填任意模型 ID）
-        <input id="llmModel" class="modal-input" placeholder="如 gemini-2.5-flash / qwen-vl-plus / deepseek-chat" />
+        主模型名称（可点下方快捷标签、手填任意模型 ID，或点「拉取可用模型」）
+        <div style="display:flex;gap:6px;margin-top:4px;">
+          <input id="llmModel" class="modal-input" style="margin-top:0;flex:1;" placeholder="如 gemini-4-neon / gemini-4-helium / gemini-3.5-flash" />
+          <button type="button" id="btnFetchModels" onclick="fetchLiveModels()" style="white-space:nowrap;">🔄 拉取可用模型</button>
+        </div>
       </label>
+      <div id="llmFetchedWrap" style="display:none;margin-bottom:8px;">
+        <select id="llmFetchedSelect" class="modal-select" onchange="if(this.value) document.getElementById('llmModel').value=this.value;"></select>
+      </div>
       <div id="llmModelChips" class="presets" style="margin-bottom:8px;"></div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+        <label style="display:block;font-size:12px;color:var(--muted);">
+          思考深度（Gemini 4 Neon/Carbon/3.x）
+          <select id="llmThinking" class="modal-select">
+            <option value="low">Low 极速推理（推荐对局实时用）</option>
+            <option value="medium">Medium 均衡深度</option>
+            <option value="high">High 深度推理（耗时较长）</option>
+            <option value="auto">Auto 模型默认</option>
+          </select>
+        </label>
+        <label style="display:block;font-size:12px;color:var(--muted);">
+          备用容错模型（主模型 429/503 时自动切换）
+          <input id="llmFallbackModel" class="modal-input" placeholder="如 gemini-3.5-flash-lite（可留空）" />
+        </label>
+      </div>
 
       <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:8px;">
         接口 Base URL（支持官方地址、第三方中转站或本地 Ollama）
@@ -988,6 +1010,9 @@
         document.getElementById('llmEnabled').checked = !!data.enabled;
         document.getElementById('llmBaseUrl').value = data.base_url || '';
         document.getElementById('llmModel').value = data.model || '';
+        document.getElementById('llmThinking').value = data.thinking_level || 'low';
+        document.getElementById('llmFallbackModel').value = data.fallback_model || '';
+        document.getElementById('llmFetchedWrap').style.display = 'none';
         document.getElementById('llmApiKey').value = '';
         document.getElementById('llmKeyHint').textContent =
           data.has_api_key ? `已保存 Key: ${data.api_key_masked}（不修改请留空）` : '尚未填写 API Key（Ollama 本地模型可留空）';
@@ -1031,12 +1056,50 @@
       el.textContent = msg;
     }
 
+    async function fetchLiveModels() {
+      const btn = document.getElementById('btnFetchModels');
+      btn.disabled = true;
+      btn.textContent = '拉取中...';
+      try {
+        const res = await fetch('/api/llm/models', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            provider: document.getElementById('llmProvider').value,
+            base_url: document.getElementById('llmBaseUrl').value.trim(),
+            api_key: document.getElementById('llmApiKey').value.trim() || null,
+          })
+        });
+        const data = await res.json();
+        if (data.ok && data.models && data.models.length > 0) {
+          const sel = document.getElementById('llmFetchedSelect');
+          sel.innerHTML = `<option value="">-- 已拉取到 ${data.models.length} 个接口可用模型，点击选择 --</option>` +
+            data.models.map(m => `<option value="${m}">${m}</option>`).join('');
+          document.getElementById('llmFetchedWrap').style.display = 'block';
+          const chips = document.getElementById('llmModelChips');
+          chips.innerHTML = data.models.slice(0, 14).map(m =>
+            `<button type="button" onclick="document.getElementById('llmModel').value='${m}'">${m}</button>`
+          ).join('');
+          showLLMResult(`已从接口拉取到 ${data.models.length} 个模型（含 ${data.models.slice(0, 5).join(', ')} 等），选择后点「保存并应用」或「测试连接」。`);
+        } else {
+          showLLMResult(data.error || '未能拉取到模型列表，请检查接口地址与 API Key。');
+        }
+      } catch (e) {
+        showLLMResult('拉取模型失败: ' + e);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 拉取可用模型';
+      }
+    }
+
     async function saveLLMConfig(clearKey = false) {
       const payload = {
         enabled: document.getElementById('llmEnabled').checked,
         provider: document.getElementById('llmProvider').value,
         base_url: document.getElementById('llmBaseUrl').value.trim(),
         model: document.getElementById('llmModel').value.trim(),
+        thinking_level: document.getElementById('llmThinking').value,
+        fallback_model: document.getElementById('llmFallbackModel').value.trim(),
         api_key: document.getElementById('llmApiKey').value.trim() || null,
         clear_api_key: clearKey,
         send_screenshot: document.getElementById('llmSendImg').checked,
@@ -1687,8 +1750,13 @@
         } else {
           const modeTag = adv.used_screenshot ? '主画面视觉' : '结构化数据';
           const actPrefix = adv.wave_action ? `【${adv.wave_action}】` : '';
-          document.getElementById('aiPriorityCall').textContent =
-            `${actPrefix}${adv.priority_call || '--'}  (${modeTag} · ${adv.latency_ms}ms)`;
+          const conf = Math.round(adv.confidence || 0);
+          const confColor = conf >= 80 ? '#4ade80' : (conf >= 65 ? '#facc15' : '#fb923c');
+          const mdlTag = adv.model ? `${adv.model} · ` : '';
+          document.getElementById('aiPriorityCall').innerHTML =
+            `<span>${actPrefix}${adv.priority_call || '--'}</span>` +
+            ` <span style="display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:700;background:#0b1220;border:1px solid ${confColor};color:${confColor};">置信度 ${conf}%</span>` +
+            ` <span style="font-size:11px;color:var(--muted);">(${mdlTag}${modeTag} · ${adv.latency_ms}ms)</span>`;
           setList('aiReasons', adv.reasoning || []);
         }
       } else {
