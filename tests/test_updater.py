@@ -61,12 +61,14 @@ def test_semver_comparison() -> None:
 
 def test_github_mirror_url_expansion() -> None:
     urls = _expand_candidate_urls(
-        "https://github.com/Foo/Bar/releases/latest/download/manifest.json",
+        "https://raw.githubusercontent.com/Foo/Bar/main/releases/manifest.json",
         ["", "https://gh-proxy.com/"],
     )
     assert urls == [
-        "https://github.com/Foo/Bar/releases/latest/download/manifest.json",
-        "https://gh-proxy.com/https://github.com/Foo/Bar/releases/latest/download/manifest.json",
+        "https://raw.githubusercontent.com/Foo/Bar/main/releases/manifest.json",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/Foo/Bar/main/releases/manifest.json",
+        "https://cdn.jsdelivr.net/gh/Foo/Bar@main/releases/manifest.json",
+        "https://fastly.jsdelivr.net/gh/Foo/Bar@main/releases/manifest.json",
     ]
     # Non-GitHub custom URL should not get GitHub proxy prepended
     custom = _expand_candidate_urls("https://cdn.example.com/manifest.json", ["", "https://gh-proxy.com/"])

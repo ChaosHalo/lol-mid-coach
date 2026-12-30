@@ -14,6 +14,7 @@ import requests
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT_DIR / "dist"
+RELEASES_DIR = ROOT_DIR / "releases"
 CACHE_DIR = ROOT_DIR / "build_cache"
 
 EMBED_PY_VERSION = "3.9.13"
@@ -213,6 +214,7 @@ def write_manifest(
     changelog: str,
     patch_zip: Path,
     github_repo: str,
+    github_branch: str,
     base_url: str,
     full_bundle_name: str,
     out_dir: Path,
@@ -226,10 +228,10 @@ def write_manifest(
         full_url = f"{b}/{full_bundle_name}"
     elif github_repo:
         repo = github_repo.strip().strip("/")
-        zip_url = f"https://github.com/{repo}/releases/download/v{version}/{patch_zip.name}"
+        zip_url = f"https://raw.githubusercontent.com/{repo}/{github_branch}/releases/{patch_zip.name}"
         full_url = f"https://github.com/{repo}/releases/download/v{version}/{full_bundle_name}"
     else:
-        zip_url = f"https://github.com/<OWNER>/<REPO>/releases/download/v{version}/{patch_zip.name}"
+        zip_url = f"https://raw.githubusercontent.com/<OWNER>/<REPO>/{github_branch}/releases/{patch_zip.name}"
         full_url = f"https://github.com/<OWNER>/<REPO>/releases/download/v{version}/{full_bundle_name}"
 
     manifest = {
@@ -257,8 +259,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     )
     parser.add_argument("--version", type=str, required=True, help="发布版本号，例如 0.1.0 或 0.1.1")
     parser.add_argument("--notes", type=str, default="优化中单决策策略与小地图识别体验", help="更新说明（会显示在朋友的更新弹窗里）")
-    parser.add_argument("--repo", type=str, default="", help="GitHub 仓库（Owner/Repo），用于自动生成下载地址")
-    parser.add_argument("--base-url", type=str, default="", help="可选：自定义静态托管前缀 URL（如 OSS/Gitee/自建服务）")
+    parser.add_argument("--repo", type=str, default="", help="GitHub 仓库（Owner/Repo），用于自动生成高速直连/CDN更新地址")
+    parser.add_argument("--branch", type=str, default="main", help="Git 分支名（默认 main）")
+    parser.add_argument("--base-url", type=str, default="", help="可选：自定义静态托管前缀 URL（如阿里云 OSS/腾讯云 COS）")
     parser.add_argument("--runtime-version", type=int, default=1, help="底座版本号（新增重型第三方库时才需 +1）")
     parser.add_argument("--patch-only", action="store_true", help="仅生成 ~50KB 增量更新包和 manifest.json（日常发版最快）")
     parser.add_argument("--no-bump", action="store_true", help="不改写源码目录里的 version.json")
@@ -278,6 +281,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         )
 
     DIST_DIR.mkdir(parents=True, exist_ok=True)
+    RELEASES_DIR.mkdir(parents=True, exist_ok=True)
     patch_zip = build_patch_zip(version, DIST_DIR)
     full_bundle_name = f"LoL-Mid-Coach-v{version}-Portable.zip"
     manifest_path = write_manifest(
@@ -286,13 +290,19 @@ def main(argv: Optional[List[str]] = None) -> None:
         changelog=args.notes,
         patch_zip=patch_zip,
         github_repo=args.repo,
+        github_branch=args.branch,
         base_url=args.base_url,
         full_bundle_name=full_bundle_name,
         out_dir=DIST_DIR,
     )
 
+    # Sync tiny 65KB patch + manifest into tracked releases/ folder so a 2-second `git push` publishes immediately!
+    shutil.copy2(patch_zip, RELEASES_DIR / patch_zip.name)
+    shutil.copy2(manifest_path, RELEASES_DIR / "manifest.json")
+
     print(f"\n[增量包] {patch_zip} ({patch_zip.stat().st_size / 1024:.1f} KB)")
     print(f"[清单]   {manifest_path}")
+    print(f"[已同步] {RELEASES_DIR}（直接 git push 即可生效，国内 1 秒热更新）")
 
     bundle_zip: Optional[Path] = None
     if not args.patch_only:
@@ -305,12 +315,9 @@ def main(argv: Optional[List[str]] = None) -> None:
         )
         print(f"[便携包] {bundle_zip} ({bundle_zip.stat().st_size / 1024 / 1024:.1f} MB)")
 
-    print("\n=== 发布到 GitHub Releases 步骤 ===")
-    print(f"1. 在 GitHub 仓库新建 Release，Tag 填: v{version}")
-    print(f"2. 上传文件: {manifest_path.name} 和 {patch_zip.name}")
-    if bundle_zip:
-        print(f"   （首次分享给朋友再顺手上传: {bundle_zip.name}）")
-    print("3. 点击 Publish release -> 朋友打开看板点「检查更新 / 一键更新」即可秒级更新！")
+    print("\n=== 极速发布步骤（仅需 3 秒）===")
+    print("1. git add releases/ version.json && git commit -m \"release v" + version + "\" && git push")
+    print("2. 朋友打开看板点「检查更新 -> 一键更新并重启」，走国内直连/jsDelivr CDN 1 秒更新！")
 
 
 if __name__ == "__main__":

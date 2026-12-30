@@ -85,23 +85,39 @@ class UpdateCheckResult:
 
 
 def _expand_candidate_urls(url: str, mirror_prefixes: List[str]) -> List[str]:
-    """Build ordered download URLs with China GitHub mirror fallbacks when targeting github.com."""
+    """Build ordered download URLs with verified China direct/CDN fallbacks for GitHub URLs."""
     raw = (url or "").strip()
     if not raw:
         return []
-    is_github = ("github.com/" in raw) or ("raw.githubusercontent.com/" in raw)
-    if not is_github:
-        return [raw]
 
     urls: List[str] = []
-    for prefix in mirror_prefixes:
-        p = (prefix or "").strip()
-        candidate = f"{p.rstrip('/')}/{raw}" if p else raw
-        if candidate not in urls:
-            urls.append(candidate)
-    if raw not in urls:
-        urls.append(raw)
-    return urls
+
+    def _add(u: str) -> None:
+        if u and u not in urls:
+            urls.append(u)
+
+    # raw.githubusercontent.com/<owner>/<repo>/<branch>/<path> -> also add jsDelivr China/edge CDNs!
+    m = re.match(
+        r"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/(.+)$",
+        raw,
+    )
+    if m:
+        owner, repo, branch, rel_path = m.groups()
+        for prefix in mirror_prefixes:
+            p = (prefix or "").strip()
+            _add(f"{p.rstrip('/')}/{raw}" if p else raw)
+        _add(f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{rel_path}")
+        _add(f"https://fastly.jsdelivr.net/gh/{owner}/{repo}@{branch}/{rel_path}")
+        return urls
+
+    if "github.com/" in raw:
+        for prefix in mirror_prefixes:
+            p = (prefix or "").strip()
+            _add(f"{p.rstrip('/')}/{raw}" if p else raw)
+        _add(raw)
+        return urls
+
+    return [raw]
 
 
 def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
@@ -162,7 +178,8 @@ class AppUpdater:
             return self.config.manifest_url.strip()
         repo = self.config.github_repo.strip().strip("/")
         if repo:
-            return f"https://github.com/{repo}/releases/latest/download/manifest.json"
+            branch = (self.config.github_branch or "main").strip()
+            return f"https://raw.githubusercontent.com/{repo}/{branch}/releases/manifest.json"
         return ""
 
     def clear_just_updated_flag(self) -> None:

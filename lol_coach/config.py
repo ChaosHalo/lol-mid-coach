@@ -79,17 +79,17 @@ class PlayerConfig:
 class UpdateConfig:
     enabled: bool = True
     auto_check_on_startup: bool = True
-    github_repo: str = ""  # e.g. "YourGitHubName/lol-mid-coach"
+    github_repo: str = ""  # e.g. "ChaosHalo/lol-mid-coach"
+    github_branch: str = "main"
     manifest_url: str = ""  # Optional custom URL (overrides github_repo if set)
     mirror_prefixes: List[str] = field(
         default_factory=lambda: [
             "",
             "https://gh-proxy.com/",
-            "https://ghfast.top/",
             "https://mirror.ghproxy.com/",
         ]
     )
-    timeout_sec: float = 10.0
+    timeout_sec: float = 8.0
 
 
 @dataclass

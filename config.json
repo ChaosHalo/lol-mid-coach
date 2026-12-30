@@ -45,19 +45,19 @@
       "Galio",
       "Pantheon"
     ],
-    "demo_champion": "Kled"
+    "demo_champion": "Pantheon"
   },
   "update": {
     "enabled": true,
     "auto_check_on_startup": true,
     "github_repo": "ChaosHalo/lol-mid-coach",
+    "github_branch": "main",
     "manifest_url": "",
     "mirror_prefixes": [
       "",
       "https://gh-proxy.com/",
-      "https://ghfast.top/",
       "https://mirror.ghproxy.com/"
     ],
-    "timeout_sec": 10.0
+    "timeout_sec": 8.0
   }
 }
