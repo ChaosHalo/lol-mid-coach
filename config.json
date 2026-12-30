@@ -7,6 +7,19 @@
       "width": 280,
       "height": 280
     },
+    "ability_bar_roi": {
+      "left": 762,
+      "top": 972,
+      "width": 292,
+      "height": 48
+    },
+    "teammates_hud_roi": {
+      "left": 1636,
+      "top": 715,
+      "width": 278,
+      "height": 78
+    },
+    "hud_scan_enabled": true,
     "fps": 4.0
   },
   "live_api": {

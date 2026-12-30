@@ -7,6 +7,7 @@ from lol_coach.data.champions import get_champion_profile
 from lol_coach.models import (
     GankAssessment,
     GameState,
+    HUDSnapshot,
     MinimapSnapshot,
     RoamOpportunity,
     WaveClockState,
@@ -20,6 +21,7 @@ def evaluate_wave_decision(
     wave_clock: WaveClockState,
     gank: GankAssessment,
     best_roam: Optional[RoamOpportunity],
+    hud: Optional[HUDSnapshot] = None,
 ) -> WaveDecision:
     """Decide per-wave Mid-lane wave management: HARD_PUSH / SLOW_PUSH / FREEZE_HOLD / CRASH_RECALL / CRASH_ROAM / PLAY_SAFE."""
     t = game_state.game_time
@@ -176,9 +178,11 @@ def evaluate_wave_decision(
             callout="前期对手推线快，先控好兵线稳健补刀",
         )
 
-    # 7b) High skirmish-power Mid (Kled / Pantheon / Galio): push for river 2v2 when ally JG is nearby!
+    # 7b) High skirmish-power Mid (Kled / Pantheon / Galio): push for river 2v2 when ally JG is nearby & healthy!
     ally_jg = game_state.get_by_role(game_state.ally_team, "JUNGLE")
-    if ally_prof.skirmish_power >= 0.82 and ally_jg and not ally_jg.is_dead and gank.probability < 62.0:
+    ally_jg_hud = hud.get_teammate_by_role("JUNGLE") if hud is not None else None
+    ally_jg_healthy = not (ally_jg_hud is not None and ally_jg_hud.confidence > 0 and ally_jg_hud.hp_ratio < 0.42)
+    if ally_prof.skirmish_power >= 0.82 and ally_jg and not ally_jg.is_dead and ally_jg_healthy and gank.probability < 62.0:
         jg_tr = minimap.champions.get(ally_jg.champ_id)
         if jg_tr and jg_tr.visible and jg_tr.x is not None and jg_tr.y is not None:
             dist_jg = math.hypot(jg_tr.x - 0.5, jg_tr.y - 0.5)
@@ -196,8 +200,9 @@ def evaluate_wave_decision(
                     callout=f"{ally_prof.zh_name}立刻抢推中线，靠向{side_zh}配合{ally_jg.zh_name}打架",
                 )
 
-    # 7c) Semi-global Lv6 Mid (Pantheon / Kled / Galio): default to pushing & hovering river for ult tempo!
-    if ally_mid and ally_mid.level >= 6 and ally_prof.semi_global_ult and gank.level in ("LOW", "MEDIUM"):
+    # 7c) Semi-global Lv6 Mid (Pantheon / Kled / Galio): push & hover river ONLY when R is ready (or unknown)!
+    r_cd_down = bool(hud is not None and hud.abilities.get("R") and hud.abilities["R"].status == "ON_COOLDOWN")
+    if ally_mid and ally_mid.level >= 6 and ally_prof.semi_global_ult and not r_cd_down and gank.level in ("LOW", "MEDIUM"):
         verb = ally_prof.ult_verb or "半图大招支援"
         reasons.append(f"{ally_prof.zh_name}已到6级，核心节奏是推完线消失进河道找{verb}机会")
         reasons.append("不要在中路纯发育对刷，利用线权把压力辐射到边路")

@@ -7,9 +7,47 @@ import cv2
 import mss
 import numpy as np
 
+from lol_coach.capture.live_api import LiveClientAPIClient  # noqa: F401
 from lol_coach.config import MinimapROI
 from lol_coach.data.champions import get_champion_profile
 from lol_coach.models import ActivePlayerVitals, GameState, PlayerInfo
+
+
+class ScreenHUDSource:
+    """Pure-CPU mss capture for own ability bar (Q/W/E/R + D/F) and 4 teammates' HUD strip."""
+
+    def __init__(self, ability_roi: MinimapROI, teammates_roi: MinimapROI) -> None:
+        self.ability_roi = ability_roi
+        self.teammates_roi = teammates_roi
+        self._sct: Optional[mss.mss] = None
+
+    def update_rois(self, ability_roi: MinimapROI, teammates_roi: MinimapROI) -> None:
+        self.ability_roi = ability_roi
+        self.teammates_roi = teammates_roi
+
+    def _grab_roi(self, roi: MinimapROI) -> Optional[np.ndarray]:
+        if self._sct is None:
+            self._sct = mss.mss()
+        region = roi.to_mss_region()
+        if region["width"] <= 20 or region["height"] <= 12:
+            return None
+        try:
+            raw = self._sct.grab(region)
+            frame = np.asarray(raw, dtype=np.uint8)
+            return cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+        except Exception:
+            return None
+
+    def grab_both(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        return self._grab_roi(self.ability_roi), self._grab_roi(self.teammates_roi)
+
+    def close(self) -> None:
+        if self._sct is not None:
+            try:
+                self._sct.close()
+            except Exception:
+                pass
+            self._sct = None
 
 
 class ScreenMinimapSource:
@@ -270,6 +308,13 @@ class DemoScenarioProvider:
             make_player("EnemySup", "Nautilus", "CHAOS", "UTILITY", bot_lv, spells=["Flash", "Ignite"]),
         ]
 
+        ab_levels = {
+            "Q": min(5, max(1, (solo_lv + 1) // 2)),
+            "W": min(5, max(1, solo_lv // 2)),
+            "E": 1 if solo_lv >= 3 else 0,
+            "R": 1 if solo_lv >= 6 else 0,
+        }
+
         gs = GameState(
             game_time=t,
             ally_team="ORDER",
@@ -282,6 +327,9 @@ class DemoScenarioProvider:
                 resource_value=100.0 if res_type == "COURAGE" else mana,
                 resource_max=100.0 if res_type == "COURAGE" else 560.0,
                 resource_type=res_type,
+                ability_levels=ab_levels,
+                summoner_d=mid_spells[0],
+                summoner_f=mid_spells[1],
             ),
             source="demo",
             connected=True,
@@ -378,6 +426,84 @@ class DemoScenarioProvider:
 
         frame = self._render_frame(players, visible_positions, wave_top, wave_mid, wave_bot)
         return gs, frame
+
+    def build_hud_frames(self, t: float, gs: GameState) -> Tuple[np.ndarray, np.ndarray]:
+        """Render realistic synthetic ability-bar & 4-teammate HUD frames for Demo & CV verification."""
+        elapsed = t - self.START_TIME
+        # Simulate realistic cooldown cycles:
+        # - During 230..265s (post-roam recall window): R & Flash on cooldown!
+        # - During 265..300s (critical gank scenario): Flash on cooldown so risk spikes!
+        # - Otherwise: R ready whenever Lv>=6, Flash ready!
+        r_on_cd = (230.0 <= elapsed <= 275.0)
+        flash_on_cd = (240.0 <= elapsed <= 295.0)
+        w_on_cd = (int(elapsed) % 18) < 3
+
+        ability_img = np.full((48, 292, 3), (20, 24, 34), dtype=np.uint8)
+        slot_bounds = [
+            ("Q", 0.010, 0.165, (70, 175, 240), False),
+            ("W", 0.175, 0.330, (80, 220, 155), w_on_cd),
+            ("E", 0.340, 0.495, (230, 155, 70), False),
+            ("R", 0.505, 0.660, (190, 95, 245), r_on_cd),
+            ("D", 0.700, 0.835, (60, 220, 245), flash_on_cd),
+            ("F", 0.845, 0.985, (50, 115, 245), False),
+        ]
+        ab_lv = gs.active_vitals.ability_levels
+        for slot, x0, x1, color, is_cd in slot_bounds:
+            px1, px2 = int(292 * x0), int(292 * x1)
+            unlearned = slot in ab_lv and ab_lv[slot] <= 0
+            if unlearned or is_cd:
+                # Darkened bluish-grey icon matching LoL cooldown sweep
+                fill = (68, 42, 34)
+                cv2.rectangle(ability_img, (px1 + 2, 4), (px2 - 2, 44), fill, -1)
+                cv2.rectangle(ability_img, (px1 + 2, 4), (px2 - 2, 44), (95, 85, 75), 1)
+            else:
+                cv2.rectangle(ability_img, (px1 + 2, 4), (px2 - 2, 44), color, -1)
+                cv2.circle(ability_img, ((px1 + px2) // 2, 24), 10, (245, 245, 245), 1)
+                cv2.rectangle(ability_img, (px1 + 2, 4), (px2 - 2, 44), (170, 210, 240), 1)
+
+        # Render 4 teammates above minimap: [Renekton, Vi, Jinx, Thresh]
+        teammates = [p for p in gs.allies() if not p.is_active_player][:4]
+        tm_img = np.full((78, 278, 3), (16, 22, 32), dtype=np.uint8)
+        # Dynamic realistic HP / Mana / Ult states across scenarios
+        if elapsed < 90.0:
+            states = [(0.82, 0.0, False), (0.90, 0.85, False), (0.78, 0.72, False), (0.85, 0.68, False)]
+        elif elapsed < 185.0:
+            states = [(0.62, 0.0, False), (0.84, 0.75, True), (0.76, 0.70, False), (0.80, 0.65, False)]
+        elif elapsed < 230.0:
+            # Prime bot roam window: Vi 88% HP + R ready, Jinx 74% + R ready, Thresh 82% + R ready; Top 48% HP
+            states = [(0.48, 0.0, True), (0.88, 0.78, True), (0.74, 0.66, True), (0.82, 0.70, True)]
+        elif elapsed < 265.0:
+            # Post-skirmish: Top low HP (24%), Vi 55%, Bot 65%
+            states = [(0.24, 0.0, False), (0.55, 0.50, False), (0.65, 0.58, True), (0.70, 0.55, False)]
+        else:
+            # Late scenario: Top 78% R ready, Vi 42% HP, Bot 85%
+            states = [(0.78, 0.0, True), (0.42, 0.45, True), (0.85, 0.80, True), (0.88, 0.75, True)]
+
+        for i, p in enumerate(teammates):
+            sx1, sx2 = int(278 * i / 4.0), int(278 * (i + 1) / 4.0)
+            hp_r, mp_r, ult_up = states[i] if i < len(states) else (0.8, 0.7, False)
+            cx = (sx1 + sx2) // 2
+            # Portrait circle
+            cv2.circle(tm_img, (cx, 28), 18, (140, 120, 95), -1)
+            cv2.circle(tm_img, (cx, 28), 18, (215, 180, 80), 2)
+            # Top-right Ult Ready green gem (only when Lv >= 6)
+            gem_center = (sx2 - 12, 14)
+            if p.level >= 6 and ult_up:
+                cv2.circle(tm_img, gem_center, 6, (40, 235, 70), -1)
+            else:
+                cv2.circle(tm_img, gem_center, 6, (45, 48, 52), -1)
+            # HP Bar (y: 54..64)
+            bx1, bx2 = sx1 + 5, sx2 - 5
+            cv2.rectangle(tm_img, (bx1, 54), (bx2, 64), (24, 28, 30), -1)
+            hp_w = max(2, int((bx2 - bx1) * hp_r))
+            cv2.rectangle(tm_img, (bx1, 54), (bx1 + hp_w, 64), (45, 220, 60), -1)
+            # Mana Bar (y: 67..74)
+            cv2.rectangle(tm_img, (bx1, 67), (bx2, 74), (24, 28, 30), -1)
+            if mp_r > 0.05:
+                mp_w = max(2, int((bx2 - bx1) * mp_r))
+                cv2.rectangle(tm_img, (bx1, 67), (bx1 + mp_w, 74), (235, 155, 45), -1)
+
+        return ability_img, tm_img
 
     def _render_frame(
         self,

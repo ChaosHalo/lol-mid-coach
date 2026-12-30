@@ -26,6 +26,13 @@ class MinimapROI:
 class CaptureConfig:
     monitor_index: int = 1
     minimap_roi: MinimapROI = field(default_factory=MinimapROI)
+    ability_bar_roi: MinimapROI = field(
+        default_factory=lambda: MinimapROI(left=762, top=972, width=292, height=48)
+    )
+    teammates_hud_roi: MinimapROI = field(
+        default_factory=lambda: MinimapROI(left=1636, top=715, width=278, height=78)
+    )
+    hud_scan_enabled: bool = True
     fps: float = 4.0
 
 
@@ -126,8 +133,12 @@ class AppConfig:
     def from_dict(cls, raw: Dict[str, Any]) -> "AppConfig":
         cap_raw = dict(raw.get("capture", {}))
         roi_raw = cap_raw.pop("minimap_roi", {})
+        ability_raw = cap_raw.pop("ability_bar_roi", None)
+        teammates_raw = cap_raw.pop("teammates_hud_roi", None)
         capture = CaptureConfig(
             minimap_roi=MinimapROI(**roi_raw) if roi_raw else MinimapROI(),
+            ability_bar_roi=MinimapROI(**ability_raw) if ability_raw else MinimapROI(left=762, top=972, width=292, height=48),
+            teammates_hud_roi=MinimapROI(**teammates_raw) if teammates_raw else MinimapROI(left=1636, top=715, width=278, height=78),
             **cap_raw,
         )
         live_api = LiveAPIConfig(**raw.get("live_api", {}))

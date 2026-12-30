@@ -1,11 +1,11 @@
 {
-  "version": "0.2.2",
+  "version": "0.3.0",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "升级 Gemini 默认模型为最新 gemini-3.5-flash-lite / gemini-3.5-flash，新增 secrets.local.json 密钥隔离与代理瞬断自动重试",
-  "zip_filename": "update_v0.2.2.zip",
-  "zip_size": 85350,
-  "sha256": "27de257f8ec2cc50f2f256849f7d48f42001e93af4e49507330b5933f279b389",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.2.2.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.2.2/LoL-Mid-Coach-v0.2.2-Portable.zip"
+  "changelog": "v0.3.0 新增纯CPU自身技能CD(Q/W/E/R+闪现/点燃)与4名队友实时血量/大招绿点/状态识别，全面接入防Gank、抓边评分、推控线与Gemini慢脑决策",
+  "zip_filename": "update_v0.3.0.zip",
+  "zip_size": 97027,
+  "sha256": "608a1c56a8a1abcc985a70d793a929370fb074496a06f914c9aaeb6b2570c8fd",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.3.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.3.0/LoL-Mid-Coach-v0.3.0-Portable.zip"
 }

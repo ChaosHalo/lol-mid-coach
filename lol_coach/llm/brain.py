@@ -15,6 +15,7 @@ from lol_coach.models import (
     AITacticalAdvice,
     GankAssessment,
     GameState,
+    HUDSnapshot,
     MinimapSnapshot,
     OpeningMatchupPlan,
     RoamOpportunity,
@@ -157,6 +158,7 @@ class DualBrainCoach:
         roam_top: RoamOpportunity,
         roam_bot: RoamOpportunity,
         fallback_frame: Optional[np.ndarray] = None,
+        hud: Optional[HUDSnapshot] = None,
     ) -> None:
         """Non-blocking hook called every Fast-Brain tick to trigger opening plan / periodic analysis."""
         if not self.config.enabled or not self.client.is_ready():
@@ -199,7 +201,7 @@ class DualBrainCoach:
         if trigger_tactical:
             threading.Thread(
                 target=self._run_tactical_analysis,
-                args=(game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame),
+                args=(game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame, hud),
                 name="llm-tactical",
                 daemon=True,
             ).start()
@@ -214,6 +216,7 @@ class DualBrainCoach:
         roam_top: RoamOpportunity,
         roam_bot: RoamOpportunity,
         fallback_frame: Optional[np.ndarray] = None,
+        hud: Optional[HUDSnapshot] = None,
     ) -> AITacticalAdvice:
         """Run an immediate synchronous tactical analysis (invoked by the dashboard '立即AI决策' button)."""
         if not self.client.is_ready():
@@ -225,7 +228,7 @@ class DualBrainCoach:
             self._tactical_in_flight = True
             self._last_tactical_mono = time.monotonic()
         return self._run_tactical_analysis(
-            game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame
+            game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame, hud
         )
 
     @staticmethod
@@ -277,6 +280,7 @@ class DualBrainCoach:
         roam_top: RoamOpportunity,
         roam_bot: RoamOpportunity,
         fallback_frame: Optional[np.ndarray],
+        hud: Optional[HUDSnapshot] = None,
     ) -> AITacticalAdvice:
         try:
             ally_mid = gs.active_player()
@@ -294,6 +298,37 @@ class DualBrainCoach:
                     st = "未露头"
                 enemy_lines.append(f"{p.role}:{p.zh_name} Lv.{p.level} {st}")
 
+            hud_section = ""
+            if hud is not None:
+                ab_parts: List[str] = []
+                for slot in ("Q", "W", "E", "R", "D", "F"):
+                    ab = hud.abilities.get(slot)
+                    if ab is None:
+                        continue
+                    if ab.status == "UNLEARNED":
+                        st = "未学"
+                    elif ab.status == "ON_COOLDOWN":
+                        st = f"冷却中(约剩{int(ab.estimated_remaining)}s)"
+                    elif ab.status == "READY":
+                        st = "就绪"
+                    else:
+                        st = "未知"
+                    ab_parts.append(f"{ab.label}={st}")
+
+                tm_parts: List[str] = []
+                for tm in hud.teammates:
+                    if tm.is_dead:
+                        tm_parts.append(f"{tm.role}:{tm.zh_name} Lv.{tm.level} 阵亡({int(tm.respawn_timer)}s)")
+                    else:
+                        u_txt = "R就绪" if tm.ult_ready is True else ("R未就绪" if tm.ult_ready is False else "R未知")
+                        tm_parts.append(
+                            f"{tm.role}:{tm.zh_name} Lv.{tm.level} HP{int(tm.hp_ratio*100)}%({tm.status_zh},{u_txt})"
+                        )
+                hud_section = (
+                    f"自身技能冷却: {', '.join(ab_parts)}\n"
+                    f"我方队友状态: {'; '.join(tm_parts)}\n"
+                )
+
             m = int(gs.game_time // 60)
             s = int(gs.game_time % 60)
             prompt = (
@@ -301,11 +336,12 @@ class DualBrainCoach:
                 f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s)\n"
                 f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{v.level} "
                 f"血量{int(v.hp_ratio*100)}% 资源{int(v.resource_ratio*100)}%({v.resource_type}) 金币{int(v.current_gold)}g\n"
+                f"{hud_section}"
                 f"三路兵线进度(0己方塔~100敌方塔): 上{int(mm.waves.top*100)}% 中{int(mm.waves.mid*100)}% 下{int(mm.waves.bot*100)}%\n"
                 f"敌方状态: {'; '.join(enemy_lines)}\n"
                 f"本地快脑参考: 被Gank风险{int(gank.probability)}%({gank.lean_label}), "
                 f"兵线建议={wave.label}, 抓上{int(roam_top.score)}分/抓下{int(roam_bot.score)}分。\n"
-                "请结合画面（如有）给出当前最精准的中单决策 JSON。"
+                "请结合画面（如有）与自身技能CD/队友血量状态，给出当前最精准的中单决策 JSON。"
             )
 
             img_bytes: Optional[bytes] = None

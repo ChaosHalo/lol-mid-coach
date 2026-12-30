@@ -326,6 +326,59 @@
     .dot-vis { color: var(--green); }
     .dot-fog { color: var(--orange); }
     .dot-dead { color: #64748b; }
+    .skill-grid {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .skill-box {
+      background: #0f1728;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 4px;
+      text-align: center;
+      font-size: 11px;
+    }
+    .skill-box.ready { border-color: rgba(34,197,94,0.65); background: rgba(20,83,45,0.22); }
+    .skill-box.cd { border-color: rgba(249,115,22,0.7); background: rgba(124,45,18,0.26); }
+    .skill-box.unlearned { opacity: 0.45; }
+    .skill-key { font-size: 13px; font-weight: 800; margin-bottom: 2px; }
+    .skill-st { font-size: 11px; font-variant-numeric: tabular-nums; }
+    .ally-row {
+      display: grid;
+      grid-template-columns: 76px 1fr 42px 54px;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 0;
+      border-bottom: 1px solid #1b2840;
+      font-size: 12px;
+    }
+    .ally-row:last-child { border-bottom: none; }
+    .hp-track {
+      height: 8px;
+      background: #0f172a;
+      border-radius: 99px;
+      overflow: hidden;
+      border: 1px solid #243552;
+    }
+    .hp-fill { height: 100%; border-radius: 99px; transition: width 0.25s; }
+    .ult-gem {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 4px;
+      vertical-align: middle;
+    }
+    .hud-preview-img {
+      width: 100%;
+      border-radius: 6px;
+      border: 1px solid #2c4168;
+      background: #080d16;
+      display: block;
+      margin-top: 6px;
+    }
   </style>
 </head>
 <body>
@@ -388,19 +441,40 @@
       </div>
 
       <div class="card">
-        <h2><span>小地图截屏校准（ROI）</span></h2>
+        <h2><span>小地图与 HUD 截屏校准（ROI）</span></h2>
         <div class="presets">
-          <button onclick="applyPreset(1640, 800, 280, 280)">1080p 默认</button>
-          <button onclick="applyPreset(2180, 1060, 380, 380)">2K (1440p)</button>
-          <button onclick="applyPreset(3280, 1600, 560, 560)">4K (2160p)</button>
+          <button onclick="applyAllPresets('1080p')">1080p 一键预设</button>
+          <button onclick="applyAllPresets('1440p')">2K (1440p)</button>
+          <button onclick="applyAllPresets('4k')">4K (2160p)</button>
         </div>
         <div class="roi-form">
-          <label>Left (X)<input id="roiLeft" type="number" value="1640" /></label>
-          <label>Top (Y)<input id="roiTop" type="number" value="800" /></label>
-          <label>Width<input id="roiWidth" type="number" value="280" /></label>
-          <label>Height<input id="roiHeight" type="number" value="280" /></label>
+          <label>小地图 X<input id="roiLeft" type="number" value="1640" /></label>
+          <label>小地图 Y<input id="roiTop" type="number" value="800" /></label>
+          <label>宽 Width<input id="roiWidth" type="number" value="280" /></label>
+          <label>高 Height<input id="roiHeight" type="number" value="280" /></label>
         </div>
-        <button style="width:100%;margin-top:8px;" onclick="saveROI()">保存并立即生效</button>
+        <button style="width:100%;margin-top:8px;" onclick="saveROI()">保存小地图区域</button>
+
+        <details style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px;font-size:12px;color:var(--muted);">
+          <summary style="cursor:pointer;">校准技能栏与队友血条 HUD（带实时预览）</summary>
+          <div style="margin-top:6px;font-size:11px;color:#93c5fd;">自身技能栏 (Q/W/E/R + D/F)</div>
+          <img id="abilityPreviewImg" class="hud-preview-img" alt="技能栏预览" />
+          <div class="roi-form">
+            <label>技能栏 X<input id="abLeft" type="number" value="762" /></label>
+            <label>技能栏 Y<input id="abTop" type="number" value="972" /></label>
+            <label>宽 W<input id="abWidth" type="number" value="292" /></label>
+            <label>高 H<input id="abHeight" type="number" value="48" /></label>
+          </div>
+          <div style="margin-top:8px;font-size:11px;color:#86efac;">队友头像栏（小地图上方4人）</div>
+          <img id="teammatesPreviewImg" class="hud-preview-img" alt="队友栏预览" />
+          <div class="roi-form">
+            <label>队友栏 X<input id="tmLeft" type="number" value="1636" /></label>
+            <label>队友栏 Y<input id="tmTop" type="number" value="715" /></label>
+            <label>宽 W<input id="tmWidth" type="number" value="278" /></label>
+            <label>高 H<input id="tmHeight" type="number" value="78" /></label>
+          </div>
+          <button style="width:100%;margin-top:8px;" onclick="saveHudROI()">保存技能栏与队友栏区域</button>
+        </details>
       </div>
     </div>
 
@@ -437,6 +511,15 @@
         <div class="wave-action-title" id="waveAction">--</div>
         <div class="callout-box" id="waveCallout" style="border-left-color:var(--gold);">等待兵线信号...</div>
         <ul class="reason-list" id="waveReasons"></ul>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>自身技能冷却与我方队友状态</span>
+          <span id="hudPerfTag" style="font-size:11px;color:var(--accent);">HUD -- ms</span>
+        </h2>
+        <div class="skill-grid" id="skillGrid"></div>
+        <div id="allyStatusList" style="margin-top:6px;"></div>
       </div>
 
       <div class="card">
@@ -944,12 +1027,27 @@
       btn.classList.toggle('active', voiceEnabled);
     }
 
-    function applyPreset(l, t, w, h) {
-      document.getElementById('roiLeft').value = l;
-      document.getElementById('roiTop').value = t;
-      document.getElementById('roiWidth').value = w;
-      document.getElementById('roiHeight').value = h;
+    function applyAllPresets(resKey) {
+      const presets = {
+        '1080p': { mm: [1640, 800, 280, 280], ab: [762, 972, 292, 48], tm: [1636, 715, 278, 78] },
+        '1440p': { mm: [2180, 1060, 380, 380], ab: [1016, 1296, 390, 64], tm: [2180, 954, 372, 104] },
+        '4k':    { mm: [3280, 1600, 560, 560], ab: [1524, 1944, 584, 96], tm: [3272, 1430, 556, 156] },
+      };
+      const p = presets[resKey] || presets['1080p'];
+      document.getElementById('roiLeft').value = p.mm[0];
+      document.getElementById('roiTop').value = p.mm[1];
+      document.getElementById('roiWidth').value = p.mm[2];
+      document.getElementById('roiHeight').value = p.mm[3];
+      document.getElementById('abLeft').value = p.ab[0];
+      document.getElementById('abTop').value = p.ab[1];
+      document.getElementById('abWidth').value = p.ab[2];
+      document.getElementById('abHeight').value = p.ab[3];
+      document.getElementById('tmLeft').value = p.tm[0];
+      document.getElementById('tmTop').value = p.tm[1];
+      document.getElementById('tmWidth').value = p.tm[2];
+      document.getElementById('tmHeight').value = p.tm[3];
       saveROI();
+      saveHudROI();
     }
 
     async function saveROI() {
@@ -960,6 +1058,29 @@
         height: parseInt(document.getElementById('roiHeight').value, 10) || 280
       };
       await fetch('/api/roi', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+    }
+
+    async function saveHudROI() {
+      const body = {
+        hud_scan_enabled: true,
+        ability_bar_roi: {
+          left: parseInt(document.getElementById('abLeft').value, 10) || 762,
+          top: parseInt(document.getElementById('abTop').value, 10) || 972,
+          width: parseInt(document.getElementById('abWidth').value, 10) || 292,
+          height: parseInt(document.getElementById('abHeight').value, 10) || 48,
+        },
+        teammates_hud_roi: {
+          left: parseInt(document.getElementById('tmLeft').value, 10) || 1636,
+          top: parseInt(document.getElementById('tmTop').value, 10) || 715,
+          width: parseInt(document.getElementById('tmWidth').value, 10) || 278,
+          height: parseInt(document.getElementById('tmHeight').value, 10) || 78,
+        },
+      };
+      await fetch('/api/hud_roi', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(body)
@@ -1110,11 +1231,31 @@
         document.getElementById('roiTop').value = payload.roi.top;
         document.getElementById('roiWidth').value = payload.roi.width;
         document.getElementById('roiHeight').value = payload.roi.height;
+        if (payload.ability_bar_roi) {
+          document.getElementById('abLeft').value = payload.ability_bar_roi.left;
+          document.getElementById('abTop').value = payload.ability_bar_roi.top;
+          document.getElementById('abWidth').value = payload.ability_bar_roi.width;
+          document.getElementById('abHeight').value = payload.ability_bar_roi.height;
+        }
+        if (payload.teammates_hud_roi) {
+          document.getElementById('tmLeft').value = payload.teammates_hud_roi.left;
+          document.getElementById('tmTop').value = payload.teammates_hud_roi.top;
+          document.getElementById('tmWidth').value = payload.teammates_hud_roi.width;
+          document.getElementById('tmHeight').value = payload.teammates_hud_roi.height;
+        }
         roiInitialized = true;
       }
 
       const snap = payload.snapshot;
       drawMinimap(snap);
+      if (snap && snap.hud) {
+        if (snap.hud.ability_preview_b64) {
+          document.getElementById('abilityPreviewImg').src = `data:image/jpeg;base64,${snap.hud.ability_preview_b64}`;
+        }
+        if (snap.hud.teammates_preview_b64) {
+          document.getElementById('teammatesPreviewImg').src = `data:image/jpeg;base64,${snap.hud.teammates_preview_b64}`;
+        }
+      }
       if (!snap || snap.waiting_for_game) return;
 
       const gs = snap.game_state;
@@ -1210,6 +1351,48 @@
             `${actPrefix}${adv.priority_call || '--'}  (${modeTag} · ${adv.latency_ms}ms)`;
           setList('aiReasons', adv.reasoning || []);
         }
+      }
+
+      // Own Ability Cooldowns & Teammates HP/Ult Status
+      const hud = snap.hud;
+      if (hud) {
+        document.getElementById('hudPerfTag').textContent = `HUD ${hud.frame_ms || 0} ms`;
+        const abMap = hud.abilities || {};
+        const slots = ['Q', 'W', 'E', 'R', 'D', 'F'];
+        document.getElementById('skillGrid').innerHTML = slots.map(sl => {
+          const ab = abMap[sl] || { label: sl, status: 'UNKNOWN' };
+          let cls = '';
+          let stText = '--';
+          if (ab.status === 'UNLEARNED') {
+            cls = 'unlearned';
+            stText = '未学';
+          } else if (ab.status === 'ON_COOLDOWN') {
+            cls = 'cd';
+            stText = ab.estimated_remaining > 0 ? `冷却~${Math.round(ab.estimated_remaining)}s` : `冷却${Math.round(ab.cooldown_elapsed)}s`;
+          } else if (ab.status === 'READY') {
+            cls = 'ready';
+            stText = '就绪';
+          }
+          return `<div class="skill-box ${cls}"><div class="skill-key">${ab.label || sl}</div><div class="skill-st">${stText}</div></div>`;
+        }).join('');
+
+        const roleShort = { TOP: '上', JUNGLE: '野', MIDDLE: '中', BOTTOM: '下', UTILITY: '辅' };
+        const tms = hud.teammates || [];
+        document.getElementById('allyStatusList').innerHTML = tms.map(t => {
+          const pct = Math.round((t.hp_ratio || 0) * 100);
+          let barColor = 'var(--green)';
+          if (t.is_dead) barColor = '#475569';
+          else if (pct < 35) barColor = 'var(--red)';
+          else if (pct < 65) barColor = 'var(--yellow)';
+          const gemColor = t.ult_ready === true ? '#22c55e' : '#475569';
+          const ultTitle = t.ult_ready === true ? 'R就绪' : (t.level < 6 ? '未6级' : 'R冷却');
+          return `<div class="ally-row">
+            <div><span class="ult-gem" style="background:${gemColor}" title="${ultTitle}"></span><strong>${t.zh_name}</strong> <span style="color:var(--muted);font-size:11px;">${roleShort[t.role] || ''}</span></div>
+            <div class="hp-track"><div class="hp-fill" style="width:${pct}%;background:${barColor}"></div></div>
+            <div style="text-align:right;font-variant-numeric:tabular-nums;">${t.is_dead ? '阵亡' : pct + '%'}</div>
+            <div style="text-align:right;font-size:11px;color:${pct < 35 && !t.is_dead ? 'var(--red)' : 'var(--muted)'};">${t.status_zh}</div>
+          </div>`;
+        }).join('');
       }
 
       // Enemy Tracking Table

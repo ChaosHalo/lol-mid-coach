@@ -7,6 +7,7 @@ from lol_coach.data.champions import get_champion_profile
 from lol_coach.models import (
     GankAssessment,
     GameState,
+    HUDSnapshot,
     MinimapSnapshot,
     PlayerInfo,
     TrackedChampion,
@@ -126,7 +127,11 @@ def _evaluate_single_ganker(
     return 0.0, "CENTER", None
 
 
-def evaluate_gank_risk(game_state: GameState, minimap: MinimapSnapshot) -> GankAssessment:
+def evaluate_gank_risk(
+    game_state: GameState,
+    minimap: MinimapSnapshot,
+    hud: Optional[HUDSnapshot] = None,
+) -> GankAssessment:
     """Compute real-time Mid-lane gank probability (0..100%) and optimal lean side (TOP/BOT/CENTER)."""
     t = game_state.game_time
     ally_team = game_state.ally_team
@@ -185,9 +190,14 @@ def evaluate_gank_risk(game_state: GameState, minimap: MinimapSnapshot) -> GankA
         elif ally_mid_prof.champ_id == "Galio":
             factors.append("加里奥W减伤+E撤退较稳，但被绕后仍需谨慎")
 
-    if ally_mid and not ally_mid.has_flash:
+    flash_available = (
+        hud.own_flash_ready
+        if hud is not None
+        else (ally_mid.has_flash if ally_mid else True)
+    )
+    if not flash_available:
         comp_modifier += 0.14
-        factors.append("缺少闪现，防Gank优先级拉高")
+        factors.append("闪现冷却中或未带闪现，防Gank优先级大幅拉高")
 
     # 3) Mid lane overextension factor
     mid_depth = _mid_push_depth(ally_mid_track, minimap, ally_team)
@@ -220,9 +230,14 @@ def evaluate_gank_risk(game_state: GameState, minimap: MinimapSnapshot) -> GankA
             ally_dist = math.hypot(ally_jg_track.x - MID_CENTER[0], ally_jg_track.y - MID_CENTER[1])
             ally_jg_side = _side_of_mid(ally_jg_track.x, ally_jg_track.y)
             if ally_dist < 0.28:
-                cover_reduction = 0.16
+                ally_jg_hud = hud.get_teammate_by_role("JUNGLE") if hud is not None else None
                 side_zh = "上半区" if ally_jg_side == "TOP" else "下半区"
-                factors.append(f"我方打野{ally_jg.zh_name}在{side_zh}附近可反蹲")
+                if ally_jg_hud is not None and ally_jg_hud.confidence > 0 and ally_jg_hud.hp_ratio < 0.42:
+                    cover_reduction = 0.03
+                    factors.append(f"我方打野{ally_jg.zh_name}虽在{side_zh}但血量偏低({int(ally_jg_hud.hp_ratio*100)}%)，反蹲能力有限")
+                else:
+                    cover_reduction = 0.16
+                    factors.append(f"我方打野{ally_jg.zh_name}在{side_zh}附近可反蹲")
 
     # Final probability in [0, 99]
     raw_prob = (combined_ganker * comp_modifier * pos_mult) + timing_bonus - cover_reduction

@@ -110,6 +110,27 @@ class LiveClientAPIClient:
         active_short = active_name.split("#")[0].lower() if active_name else ""
 
         stats_raw = active_raw.get("championStats", {}) or {}
+        abilities_raw = active_raw.get("abilities", {}) or {}
+        ability_levels: Dict[str, int] = {}
+        ability_names: Dict[str, str] = {}
+        for slot in ("Q", "W", "E", "R"):
+            ab = abilities_raw.get(slot) or {}
+            ability_levels[slot] = int(ab.get("abilityLevel", 0) or 0)
+            ab_name = str(ab.get("displayName") or slot)
+            ability_names[slot] = ab_name
+
+        active_spells = active_raw.get("summonerSpells", {}) or {}
+        spell_d = str(
+            ((active_spells.get("summonerSpellOne") or {}).get("displayName"))
+            or ((active_spells.get("summonerSpellOne") or {}).get("rawDisplayName"))
+            or "Flash"
+        )
+        spell_f = str(
+            ((active_spells.get("summonerSpellTwo") or {}).get("displayName"))
+            or ((active_spells.get("summonerSpellTwo") or {}).get("rawDisplayName"))
+            or "Ignite"
+        )
+
         vitals = ActivePlayerVitals(
             level=int(active_raw.get("level", 1) or 1),
             current_gold=float(active_raw.get("currentGold", 0.0) or 0.0),
@@ -118,6 +139,10 @@ class LiveClientAPIClient:
             resource_value=float(stats_raw.get("resourceValue", 350.0) or 350.0),
             resource_max=float(stats_raw.get("resourceMax", 350.0) or 350.0),
             resource_type=str(stats_raw.get("resourceType", "MANA") or "MANA"),
+            ability_levels=ability_levels,
+            ability_names=ability_names,
+            summoner_d=spell_d,
+            summoner_f=spell_f,
         )
 
         players: List[PlayerInfo] = []

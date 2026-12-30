@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from lol_coach.capture import (
     DemoScenarioProvider,
     LiveClientAPIClient,
+    ScreenHUDSource,
     ScreenMinimapSource,
     VideoMinimapSource,
 )
@@ -36,6 +37,12 @@ class ROIUpdateRequest(BaseModel):
     top: int
     width: int
     height: int
+
+
+class HUDROIUpdateRequest(BaseModel):
+    ability_bar_roi: ROIUpdateRequest
+    teammates_hud_roi: ROIUpdateRequest
+    hud_scan_enabled: bool = True
 
 
 class VoiceToggleRequest(BaseModel):
@@ -118,6 +125,10 @@ class CoachRuntime:
 
         self.live_api = LiveClientAPIClient(config.live_api)
         self.screen_source = ScreenMinimapSource(config.capture.minimap_roi)
+        self.hud_source = ScreenHUDSource(
+            config.capture.ability_bar_roi,
+            config.capture.teammates_hud_roi,
+        )
         self.demo_provider = DemoScenarioProvider(
             size=280,
             demo_champion=config.player.demo_champion or "Pantheon",
@@ -310,6 +321,7 @@ class CoachRuntime:
         self._running = False
         self.voice.stop()
         self.screen_source.close()
+        self.hud_source.close()
         if self.video_source is not None:
             self.video_source.close()
 
@@ -332,6 +344,20 @@ class CoachRuntime:
             self.screen_source.update_roi(roi)
             if self.video_source is not None:
                 self.video_source.update_roi(roi)
+            self.config.save(self.config_path)
+
+    def update_hud_rois(
+        self,
+        ability_roi: MinimapROI,
+        teammates_roi: MinimapROI,
+        enabled: bool = True,
+    ) -> None:
+        with self._lock:
+            self.config.capture.ability_bar_roi = ability_roi
+            self.config.capture.teammates_hud_roi = teammates_roi
+            self.config.capture.hud_scan_enabled = bool(enabled)
+            self.hud_source.update_rois(ability_roi, teammates_roi)
+            self.coordinator.hud_scanner.reset()
             self.config.save(self.config_path)
 
     def set_demo_champion(self, champ_id: str) -> None:
@@ -416,6 +442,7 @@ class CoachRuntime:
             roam_top=snap.roam_top,
             roam_bot=snap.roam_bot,
             fallback_frame=frame,
+            hud=snap.hud,
         )
         return {
             "ok": not bool(advice.error),
@@ -456,6 +483,9 @@ class CoachRuntime:
                 "llm_ready": self.dual_brain.client.is_ready(),
                 "llm_busy": llm_busy,
                 "roi": self.config.capture.minimap_roi.to_mss_region(),
+                "ability_bar_roi": self.config.capture.ability_bar_roi.to_mss_region(),
+                "teammates_hud_roi": self.config.capture.teammates_hud_roi.to_mss_region(),
+                "hud_scan_enabled": self.config.capture.hud_scan_enabled,
                 "snapshot": self._latest_snapshot,
             }
 
@@ -469,8 +499,15 @@ class CoachRuntime:
                 mode = self.mode
                 if mode == "demo":
                     gs, frame = self.demo_provider.step(dt_sec=1.0)
-                    snap, alerts = self.coordinator.process_tick(gs, frame, include_preview=True)
-                    self._publish(gs, frame, snap, alerts, status="演示模式运行中（模拟中单完整对局节奏）")
+                    ab_frame, tm_frame = self.demo_provider.build_hud_frames(gs.game_time, gs)
+                    snap, alerts = self.coordinator.process_tick(
+                        gs,
+                        frame,
+                        include_preview=True,
+                        ability_frame=ab_frame,
+                        teammates_frame=tm_frame,
+                    )
+                    self._publish(gs, frame, snap, alerts, status="演示模式运行中（模拟中单完整对局节奏 + 技能CD与队友血量）")
 
                 elif mode == "video" and self.video_source is not None:
                     frame = self.video_source.grab()
@@ -488,26 +525,41 @@ class CoachRuntime:
                         self._cached_live_state = self.live_api.poll()
 
                     frame = self.screen_source.grab()
+                    ab_frame, tm_frame = (
+                        self.hud_source.grab_both()
+                        if self.config.capture.hud_scan_enabled
+                        else (None, None)
+                    )
                     if self._cached_live_state is None:
-                        # Still publish minimap preview so user can calibrate ROI before game starts!
+                        # Still publish minimap & HUD previews so user can calibrate ROIs before game starts!
                         preview = self.coordinator._encode_jpeg_b64(frame) if frame is not None else None
+                        ab_prev = self.coordinator.hud_scanner._encode_ability_preview(ab_frame)
+                        tm_prev = self.coordinator.hud_scanner._encode_teammates_preview(tm_frame)
                         with self._lock:
-                            self._status_message = "等待英雄联盟对局启动（未检测到 127.0.0.1:2999，可在左侧先校准小地图区域）"
+                            self._status_message = "等待英雄联盟对局启动（未检测到 127.0.0.1:2999，可在左侧先校准小地图与HUD区域）"
                             self._latest_tick_objs = None
                             self._latest_snapshot = {
                                 "waiting_for_game": True,
                                 "minimap_jpeg_b64": preview,
+                                "hud": {
+                                    "ability_preview_b64": ab_prev,
+                                    "teammates_preview_b64": tm_prev,
+                                },
                             }
                     else:
                         snap, alerts = self.coordinator.process_tick(
-                            self._cached_live_state, frame, include_preview=True
+                            self._cached_live_state,
+                            frame,
+                            include_preview=True,
+                            ability_frame=ab_frame,
+                            teammates_frame=tm_frame,
                         )
                         self._publish(
                             self._cached_live_state,
                             frame,
                             snap,
                             alerts,
-                            status="实时对局已连接（Live Client API + 小地图视觉）",
+                            status="实时对局已连接（Live Client API + 小地图 + 技能CD/队友血量）",
                         )
             except Exception as exc:
                 logger.exception("Runtime tick error: %s", exc)
@@ -567,6 +619,30 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
         roi = MinimapROI(left=req.left, top=req.top, width=req.width, height=req.height)
         runtime.update_roi(roi)
         return JSONResponse({"ok": True, "roi": roi.to_mss_region()})
+
+    @app.post("/api/hud_roi")
+    async def update_hud_roi(req: HUDROIUpdateRequest) -> JSONResponse:
+        ab_roi = MinimapROI(
+            left=req.ability_bar_roi.left,
+            top=req.ability_bar_roi.top,
+            width=req.ability_bar_roi.width,
+            height=req.ability_bar_roi.height,
+        )
+        tm_roi = MinimapROI(
+            left=req.teammates_hud_roi.left,
+            top=req.teammates_hud_roi.top,
+            width=req.teammates_hud_roi.width,
+            height=req.teammates_hud_roi.height,
+        )
+        runtime.update_hud_rois(ab_roi, tm_roi, enabled=req.hud_scan_enabled)
+        return JSONResponse(
+            {
+                "ok": True,
+                "ability_bar_roi": ab_roi.to_mss_region(),
+                "teammates_hud_roi": tm_roi.to_mss_region(),
+                "hud_scan_enabled": runtime.config.capture.hud_scan_enabled,
+            }
+        )
 
     @app.post("/api/voice/toggle")
     async def toggle_voice(req: VoiceToggleRequest) -> JSONResponse:

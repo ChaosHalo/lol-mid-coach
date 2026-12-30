@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import math
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from lol_coach.data.champions import get_champion_profile
 from lol_coach.models import (
     GameState,
+    HUDSnapshot,
     MinimapSnapshot,
     PlayerInfo,
     RoamOpportunity,
@@ -60,6 +61,7 @@ def _evaluate_lane(
     game_state: GameState,
     minimap: MinimapSnapshot,
     wave_clock: WaveClockState,
+    hud: Optional[HUDSnapshot] = None,
 ) -> RoamOpportunity:
     lane_zh = "上路" if lane == "TOP" else "下路"
     ally_team = game_state.ally_team
@@ -144,13 +146,15 @@ def _evaluate_lane(
         reasons.append(f"己方{lane_zh}控制稳定，配合击杀率高")
 
     # 5b) Semi-global Lv6 Ult spike (Pantheon / Kled / Galio / TwistedFate / Taliyah)
+    r_state = hud.abilities.get("R") if hud is not None else None
+    r_known_down = bool(r_state is not None and r_state.status == "ON_COOLDOWN")
     has_semi_global_lv6 = bool(
-        ally_mid and ally_mid.level >= 6 and mid_prof.semi_global_ult
+        ally_mid and ally_mid.level >= 6 and mid_prof.semi_global_ult and not r_known_down
     )
     if has_semi_global_lv6:
         score += 14.0
         verb = mid_prof.ult_verb or "半图大招支援"
-        reasons.append(f"{mid_prof.zh_name}已到6级，进河道即可{verb}{lane_zh}，无需走完全程")
+        reasons.append(f"{mid_prof.zh_name}大招就绪，进河道即可{verb}{lane_zh}，无需走完全程")
         # Galio excels especially at counter-engaging/protecting ally JG or lane skirmishes
         if mid_prof.champ_id == "Galio" and ally_jg_nearby:
             score += 6.0
@@ -159,6 +163,45 @@ def _evaluate_lane(
         if mid_prof.champ_id in ("Kled", "Pantheon") and ally_jg_nearby and overextended:
             score += 5.0
             reasons.append(f"{mid_prof.zh_name}配合打野极易强开/越塔击杀")
+    elif ally_mid and ally_mid.level >= 6 and mid_prof.semi_global_ult and r_known_down:
+        rem = int(r_state.estimated_remaining) if r_state else 0
+        reasons.append(f"{mid_prof.zh_name}大招冷却中（预计剩余约{rem}s），仅按常规走路游走评估")
+
+    # 5c) Teammates' real HP / Ult / Base status from HUD scanner
+    if hud is not None:
+        lane_ally_huds = [t for t in hud.get_teammates_by_roles(target_roles) if not t.is_dead]
+        if lane_ally_huds:
+            if all(t.status == "IN_BASE" for t in lane_ally_huds):
+                score -= 22.0
+                reasons.append(f"己方{lane_zh}正在泉水补给，缺少队友配合")
+            else:
+                confident_huds = [t for t in lane_ally_huds if t.confidence > 0]
+                if confident_huds:
+                    avg_hp = sum(t.hp_ratio for t in confident_huds) / len(confident_huds)
+                    any_ult = any(t.ult_ready is True for t in confident_huds)
+                    if avg_hp < 0.32:
+                        if mid_prof.champ_id == "Galio" and has_semi_global_lv6:
+                            score += 5.0
+                            reasons.append(f"己方{lane_zh}残血({int(avg_hp*100)}%)，加里奥可大招保人但防连带送头")
+                        else:
+                            score -= 18.0
+                            reasons.append(f"己方{lane_zh}残血({int(avg_hp*100)}%)，强行抓边易被反杀")
+                    elif mid_prof.champ_id == "Galio" and has_semi_global_lv6 and avg_hp <= 0.62 and overextended:
+                        score += 12.0
+                        reasons.append(f"己方{lane_zh}半血受压({int(avg_hp*100)}%)，加里奥英雄登场反打收益极高")
+                    elif avg_hp >= 0.65 and any_ult:
+                        score += 10.0
+                        reasons.append(f"己方{lane_zh}血量健康({int(avg_hp*100)}%)且大招就绪，配合击杀率极高")
+
+        if ally_jg_nearby:
+            jg_hud = hud.get_teammate_by_role("JUNGLE")
+            if jg_hud is not None and not jg_hud.is_dead and jg_hud.confidence > 0:
+                if jg_hud.hp_ratio < 0.36:
+                    score -= 12.0
+                    reasons.append(f"我方打野{jg_hud.zh_name}血量偏低({int(jg_hud.hp_ratio*100)}%)，慎打联动越塔")
+                elif jg_hud.hp_ratio >= 0.65 and jg_hud.ult_ready is True:
+                    score += 6.0
+                    reasons.append(f"我方打野{jg_hud.zh_name}状态健康且大招就绪")
 
     # 6) Own health / early game guardrails
     hp_threshold = 0.42 if mid_prof.champ_id == "Kled" else 0.50
@@ -211,7 +254,8 @@ def evaluate_roam_opportunities(
     game_state: GameState,
     minimap: MinimapSnapshot,
     wave_clock: WaveClockState,
+    hud: Optional[HUDSnapshot] = None,
 ) -> Tuple[RoamOpportunity, RoamOpportunity]:
-    top_opp = _evaluate_lane("TOP", game_state, minimap, wave_clock)
-    bot_opp = _evaluate_lane("BOT", game_state, minimap, wave_clock)
+    top_opp = _evaluate_lane("TOP", game_state, minimap, wave_clock, hud=hud)
+    bot_opp = _evaluate_lane("BOT", game_state, minimap, wave_clock, hud=hud)
     return top_opp, bot_opp

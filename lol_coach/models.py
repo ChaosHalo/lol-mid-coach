@@ -52,6 +52,12 @@ class ActivePlayerVitals:
     resource_value: float = 350.0
     resource_max: float = 350.0
     resource_type: str = "MANA"
+    ability_levels: Dict[str, int] = field(
+        default_factory=lambda: {"Q": 1, "W": 0, "E": 0, "R": 0}
+    )
+    ability_names: Dict[str, str] = field(default_factory=dict)
+    summoner_d: str = "Flash"
+    summoner_f: str = "Ignite"
 
     @property
     def hp_ratio(self) -> float:
@@ -62,6 +68,56 @@ class ActivePlayerVitals:
         if self.resource_max <= 0:
             return 1.0
         return self.resource_value / self.resource_max
+
+
+@dataclass
+class AbilityCDState:
+    slot: str                     # "Q" | "W" | "E" | "R" | "D" | "F"
+    label: str                    # Display name (e.g. "Q", "闪现", "点燃")
+    level: int = 1                # 0 = unlearned for Q/W/E/R; 1 for D/F
+    ready: bool = True
+    status: str = "READY"         # "READY" | "ON_COOLDOWN" | "UNLEARNED" | "UNKNOWN"
+    cooldown_elapsed: float = 0.0
+    estimated_remaining: float = 0.0
+    confidence: float = 0.0
+
+
+@dataclass
+class TeammateHUDState:
+    champ_id: str
+    zh_name: str
+    role: str
+    level: int = 1
+    is_dead: bool = False
+    respawn_timer: float = 0.0
+    hp_ratio: float = 1.0         # 0..1 measured from portrait HP bar (or 0 if dead)
+    mana_ratio: float = 1.0       # 0..1 measured from portrait mana bar
+    ult_ready: Optional[bool] = None  # True/False from green ult gem when Lv>=6, None if <6 or unknown
+    status: str = "HEALTHY"       # "HEALTHY" | "HALF_HP" | "LOW_HP" | "IN_BASE" | "DEAD"
+    status_zh: str = "状态健康"
+    zone: str = "UNKNOWN"
+    confidence: float = 0.0
+
+
+@dataclass
+class HUDSnapshot:
+    game_time: float = 0.0
+    abilities: Dict[str, AbilityCDState] = field(default_factory=dict)
+    teammates: List[TeammateHUDState] = field(default_factory=list)
+    own_ult_ready: bool = False
+    own_flash_ready: bool = True
+    frame_ms: float = 0.0
+    ability_preview_b64: Optional[str] = None
+    teammates_preview_b64: Optional[str] = None
+
+    def get_teammates_by_roles(self, roles: Tuple[str, ...]) -> List[TeammateHUDState]:
+        return [t for t in self.teammates if t.role in roles]
+
+    def get_teammate_by_role(self, role: str) -> Optional[TeammateHUDState]:
+        for t in self.teammates:
+            if t.role == role:
+                return t
+        return None
 
 
 @dataclass
@@ -241,6 +297,7 @@ class CoachSnapshot:
     best_roam: Optional[RoamOpportunity] = None
     alerts_log: List[Dict[str, Any]] = field(default_factory=list)
     minimap_jpeg_b64: Optional[str] = None
+    hud: Optional[HUDSnapshot] = None
     opening_plan: Optional[OpeningMatchupPlan] = None
     ai_advice: Optional[AITacticalAdvice] = None
 

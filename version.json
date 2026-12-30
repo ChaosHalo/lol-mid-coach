@@ -1,6 +1,6 @@
 {
-  "version": "0.2.2",
+  "version": "0.3.0",
   "runtime_version": 1,
   "build_date": "2026-12-31",
-  "notes": "升级 Gemini 默认模型为最新 gemini-3.5-flash-lite / gemini-3.5-flash，新增 secrets.local.json 密钥隔离与代理瞬断自动重试"
+  "notes": "v0.3.0 新增纯CPU自身技能CD(Q/W/E/R+闪现/点燃)与4名队友实时血量/大招绿点/状态识别，全面接入防Gank、抓边评分、推控线与Gemini慢脑决策"
 }
