@@ -13,6 +13,7 @@ from lol_coach.engine.gank_model import evaluate_gank_risk
 from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
 from lol_coach.engine.wave_advisor import evaluate_wave_decision
 from lol_coach.engine.wave_clock import compute_wave_clock
+from lol_coach.llm.brain import DualBrainCoach
 from lol_coach.models import CoachSnapshot, GameState, VoiceAlert
 from lol_coach.vision.minimap_tracker import MinimapTracker
 
@@ -20,9 +21,15 @@ from lol_coach.vision.minimap_tracker import MinimapTracker
 class CoachCoordinator:
     """Runs one end-to-end decision tick: frame + GameState -> CV -> Gank/Wave/Roam -> CoachSnapshot + Alerts."""
 
-    def __init__(self, config: AppConfig, tracker: MinimapTracker) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        tracker: MinimapTracker,
+        dual_brain: Optional[DualBrainCoach] = None,
+    ) -> None:
         self.config = config
         self.tracker = tracker
+        self.dual_brain = dual_brain
         self._alerts_log: Deque[Dict[str, Any]] = deque(maxlen=25)
         self._last_gank_level: str = "LOW"
         self._last_wave_key: str = ""
@@ -34,6 +41,8 @@ class CoachCoordinator:
         self._last_wave_key = ""
         self._last_roam_lane = None
         self._last_obj_notified = None
+        if self.dual_brain is not None:
+            self.dual_brain.reset_match()
 
     def process_tick(
         self,
@@ -46,6 +55,28 @@ class CoachCoordinator:
         gank = evaluate_gank_risk(game_state, minimap_snap)
         roam_top, roam_bot = evaluate_roam_opportunities(game_state, minimap_snap, wave_clock)
 
+        # Apply optional Slow-Brain opening matchup biases to Fast-Brain numeric scores
+        opening_plan = None
+        ai_advice = None
+        if self.dual_brain is not None:
+            g_bias, top_bias, bot_bias = self.dual_brain.get_fast_brain_biases()
+            if g_bias != 0.0:
+                gank.probability = round(max(2.0, min(98.0, gank.probability + g_bias)), 1)
+                if gank.probability >= 75.0:
+                    gank.level = "CRITICAL"
+                elif gank.probability >= 55.0:
+                    gank.level = "HIGH"
+                elif gank.probability >= 32.0:
+                    gank.level = "MEDIUM"
+                else:
+                    gank.level = "LOW"
+            if top_bias != 0.0:
+                roam_top.score = round(max(0.0, min(100.0, roam_top.score + top_bias)), 1)
+                roam_top.recommended = roam_top.score >= 66.0 and (roam_top.enemy_overextended or roam_top.ally_jg_nearby)
+            if bot_bias != 0.0:
+                roam_bot.score = round(max(0.0, min(100.0, roam_bot.score + bot_bias)), 1)
+                roam_bot.recommended = roam_bot.score >= 66.0 and (roam_bot.enemy_overextended or roam_bot.ally_jg_nearby)
+
         best_roam = None
         if roam_top.recommended or roam_bot.recommended:
             best_roam = roam_top if roam_top.score >= roam_bot.score else roam_bot
@@ -57,6 +88,19 @@ class CoachCoordinator:
             gank=gank,
             best_roam=best_roam,
         )
+
+        if self.dual_brain is not None:
+            self.dual_brain.maybe_schedule(
+                game_state=game_state,
+                minimap=minimap_snap,
+                wave_clock=wave_clock,
+                gank=gank,
+                wave=wave_decision,
+                roam_top=roam_top,
+                roam_bot=roam_bot,
+                fallback_frame=minimap_frame,
+            )
+            opening_plan, ai_advice, _ = self.dual_brain.get_state()
 
         alerts = self._generate_alerts(game_state.game_time, gank, wave_decision, best_roam, wave_clock)
         for al in alerts:
@@ -85,6 +129,8 @@ class CoachCoordinator:
             best_roam=best_roam,
             alerts_log=list(self._alerts_log),
             minimap_jpeg_b64=preview_b64,
+            opening_plan=opening_plan,
+            ai_advice=ai_advice,
         )
         return snapshot, alerts
 

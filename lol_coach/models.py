@@ -202,6 +202,33 @@ class VoiceAlert:
 
 
 @dataclass
+class OpeningMatchupPlan:
+    lane_plan: str = ""
+    jg_warning: str = ""
+    roam_target: str = ""
+    gank_bias: float = 0.0        # -15..+15 tuning applied to Fast Brain gank prob
+    roam_top_bias: float = 0.0    # -15..+15 tuning applied to Fast Brain TOP roam score
+    roam_bot_bias: float = 0.0    # -15..+15 tuning applied to Fast Brain BOT roam score
+    provider: str = ""
+    model: str = ""
+    latency_ms: int = 0
+
+
+@dataclass
+class AITacticalAdvice:
+    game_time: float = 0.0
+    wave_action: str = ""
+    priority_call: str = ""
+    reasoning: List[str] = field(default_factory=list)
+    confidence: int = 0
+    used_screenshot: bool = False
+    provider: str = ""
+    model: str = ""
+    latency_ms: int = 0
+    error: str = ""
+
+
+@dataclass
 class CoachSnapshot:
     timestamp: float
     game_state: GameState
@@ -214,6 +241,8 @@ class CoachSnapshot:
     best_roam: Optional[RoamOpportunity] = None
     alerts_log: List[Dict[str, Any]] = field(default_factory=list)
     minimap_jpeg_b64: Optional[str] = None
+    opening_plan: Optional[OpeningMatchupPlan] = None
+    ai_advice: Optional[AITacticalAdvice] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

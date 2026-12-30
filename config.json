@@ -59,5 +59,17 @@
       "https://mirror.ghproxy.com/"
     ],
     "timeout_sec": 8.0
+  },
+  "llm": {
+    "enabled": false,
+    "provider": "gemini",
+    "api_key": "",
+    "base_url": "https://generativelanguage.googleapis.com/v1beta",
+    "model": "gemini-2.5-flash",
+    "send_screenshot": true,
+    "opening_plan_enabled": true,
+    "auto_interval_sec": 35.0,
+    "voice_announce": true,
+    "timeout_sec": 15.0
   }
 }

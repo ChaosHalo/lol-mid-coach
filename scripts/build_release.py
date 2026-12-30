@@ -174,6 +174,7 @@ def build_portable_bundle(
         shutil.copy2(src, dst)
 
     # 4) Write friend-ready root config.json (outside app/ so updates never overwrite settings!)
+    # SECURITY: Always strip personal API keys before packing for friends!
     base_cfg = json.loads((ROOT_DIR / "config.json").read_text(encoding="utf-8"))
     base_cfg.setdefault("voice", {})["enabled"] = True
     base_cfg.setdefault("update", {})["enabled"] = True
@@ -182,6 +183,8 @@ def build_portable_bundle(
         base_cfg["update"]["github_repo"] = github_repo
     if manifest_url:
         base_cfg["update"]["manifest_url"] = manifest_url
+    base_cfg.setdefault("llm", {})["api_key"] = ""
+    base_cfg["llm"]["enabled"] = False
     (portable_dir / "config.json").write_text(
         json.dumps(base_cfg, ensure_ascii=False, indent=2),
         encoding="utf-8",

@@ -1,6 +1,6 @@
 {
-  "version": "0.1.1",
+  "version": "0.2.0",
   "runtime_version": 1,
   "build_date": "2026-12-31",
-  "notes": "修复从演示切实时对局残留幽灵英雄、优先解析国服rawChampionName拉取真实头像、空心环过滤防御塔误识别"
+  "notes": "v0.2.0 双脑 AI 大模型教练：支持原生 Gemini（默认2.5 Flash）及通义千问/DeepSeek/智谱/豆包/OpenAI/中转站/本地Ollama 自由切换，新增开局阵容剧本与局内主画面即时视觉决策"
 }

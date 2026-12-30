@@ -73,6 +73,42 @@
       color: #fff;
       font-weight: 700;
     }
+    button.ai-on {
+      background: linear-gradient(90deg, #5b21b6, #2563eb);
+      border-color: #8b5cf6;
+      color: #fff;
+      font-weight: 600;
+    }
+    .ai-plan-box {
+      background: #10192d;
+      border: 1px solid #312e81;
+      border-radius: 9px;
+      padding: 9px 11px;
+      font-size: 12px;
+      line-height: 1.55;
+      margin-bottom: 10px;
+    }
+    .ai-plan-box div { margin-bottom: 3px; }
+    .ai-plan-label { color: #a78bfa; font-weight: 700; margin-right: 4px; }
+    .modal-select {
+      width: 100%;
+      background: #0c1322;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 9px;
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text);
+      margin-bottom: 6px;
+      cursor: pointer;
+    }
     .modal-backdrop {
       position: fixed;
       inset: 0;
@@ -311,6 +347,7 @@
       <button id="btnVoice" onclick="toggleVoice()">本地语音：开</button>
       <button id="btnWebSpeech" onclick="toggleBrowserSpeech()">网页语音：关</button>
       <button id="btnTestVoice" onclick="testVoice()">测试语音</button>
+      <button id="btnLLM" onclick="openLLMModal()">AI 大模型：关</button>
       <button id="btnUpdate" onclick="openUpdateModal()">检查更新</button>
     </div>
   </div>
@@ -439,10 +476,80 @@
       </div>
 
       <div class="card">
+        <h2>
+          <span>AI 大模型慢脑教练</span>
+          <span id="aiModelTag" style="font-size:11px;color:#a78bfa;">未开启</span>
+        </h2>
+        <div id="aiOpeningBox" class="ai-plan-box" style="display:none;"></div>
+        <div class="callout-box" id="aiPriorityCall" style="border-left-color:#a855f7;">
+          点击下方「配置模型」接入 Gemini / 通义千问 / DeepSeek / Ollama，即可结合主画面血蓝与兵数差给出更精准决策。
+        </div>
+        <ul class="reason-list" id="aiReasons" style="margin-bottom:10px;"></ul>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="btnAnalyzeNow" class="ai-on" onclick="runAnalyzeNow()">立即 AI 分析画面</button>
+          <button onclick="openLLMModal()">配置模型 / 切换接口</button>
+        </div>
+      </div>
+
+      <div class="card">
         <h2><span>决策与语音播报日志</span></h2>
         <div class="alerts-log" id="alertsLog">
           <div class="alert-item">等待首条决策提示...</div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Universal Multi-Model LLM Config Modal -->
+  <div class="modal-backdrop" id="llmModal">
+    <div class="modal-card" style="max-width:540px;max-height:90vh;overflow-y:auto;">
+      <h3>
+        <span>AI 大模型慢脑设置（支持任意模型）</span>
+        <button onclick="closeLLMModal()" style="padding:3px 9px;">关闭</button>
+      </h3>
+      <label class="check-row" style="font-weight:700;color:#c4b5fd;margin-bottom:10px;">
+        <input id="llmEnabled" type="checkbox" /> 启用双脑 AI 教练（开局阵容剧本 + 局内主画面战术分析）
+      </label>
+
+      <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:8px;">
+        模型提供商（用户可自由切换）
+        <select id="llmProvider" class="modal-select" onchange="onLLMProviderChange()"></select>
+      </label>
+      <div id="llmProviderNote" style="font-size:11px;color:#93c5fd;margin-bottom:8px;"></div>
+
+      <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:6px;">
+        模型名称（支持手填任意模型 ID）
+        <input id="llmModel" class="modal-input" placeholder="如 gemini-2.5-flash / qwen-vl-plus / deepseek-chat" />
+      </label>
+      <div id="llmModelChips" class="presets" style="margin-bottom:8px;"></div>
+
+      <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:8px;">
+        接口 Base URL（支持官方地址、第三方中转站或本地 Ollama）
+        <input id="llmBaseUrl" class="modal-input" placeholder="https://generativelanguage.googleapis.com/v1beta" />
+      </label>
+
+      <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:8px;">
+        API Key（仅存本机 config.json，打包分享给朋友时自动清空）
+        <input id="llmApiKey" type="password" class="modal-input" placeholder="留空表示保持已保存的 Key 不变" />
+        <span id="llmKeyHint" style="font-size:11px;color:var(--green);"></span>
+      </label>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+        <label class="check-row"><input id="llmSendImg" type="checkbox" checked /> 发送主画面截图（多模态视觉）</label>
+        <label class="check-row"><input id="llmOpeningPlan" type="checkbox" checked /> 开局自动生成阵容剧本</label>
+        <label class="check-row"><input id="llmVoice" type="checkbox" checked /> 语音播报 AI 核心指令</label>
+        <label style="font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;">
+          自动分析间隔(秒, 0=仅手动)
+          <input id="llmInterval" type="number" min="0" max="180" value="35" style="width:64px;background:#0c1322;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:3px 6px;" />
+        </label>
+      </div>
+
+      <div class="modal-note" id="llmTestResult" style="display:none;"></div>
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="ai-on" onclick="saveLLMConfig()">保存并应用</button>
+        <button id="btnTestLLM" onclick="testLLMConfig()">测试连接</button>
+        <button onclick="clearLLMApiKey()" style="color:#fca5a5;">清除已存 Key</button>
       </div>
     </div>
   </div>
@@ -482,6 +589,7 @@
     let roiInitialized = false;
     let loadedAppVersion = "";
     let waitingForUpdateReload = false;
+    let llmPresetsMap = {};
     const bgImg = new Image();
 
     function fmtTime(sec) {
@@ -505,6 +613,141 @@
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({champ_id})
       });
+    }
+
+    async function openLLMModal() {
+      document.getElementById('llmModal').classList.add('open');
+      document.getElementById('llmTestResult').style.display = 'none';
+      try {
+        const res = await fetch('/api/llm/config');
+        const data = await res.json();
+        const sel = document.getElementById('llmProvider');
+        sel.innerHTML = '';
+        llmPresetsMap = {};
+        for (const p of (data.presets || [])) {
+          llmPresetsMap[p.id] = p;
+          const opt = document.createElement('option');
+          opt.value = p.id;
+          opt.textContent = p.label;
+          sel.appendChild(opt);
+        }
+        sel.value = data.provider || 'gemini';
+        document.getElementById('llmEnabled').checked = !!data.enabled;
+        document.getElementById('llmBaseUrl').value = data.base_url || '';
+        document.getElementById('llmModel').value = data.model || '';
+        document.getElementById('llmApiKey').value = '';
+        document.getElementById('llmKeyHint').textContent =
+          data.has_api_key ? `已保存 Key: ${data.api_key_masked}（不修改请留空）` : '尚未填写 API Key（Ollama 本地模型可留空）';
+        document.getElementById('llmSendImg').checked = data.send_screenshot !== false;
+        document.getElementById('llmOpeningPlan').checked = data.opening_plan_enabled !== false;
+        document.getElementById('llmVoice').checked = data.voice_announce !== false;
+        document.getElementById('llmInterval').value = data.auto_interval_sec ?? 35;
+        renderProviderHints(sel.value, false);
+      } catch (e) {
+        showLLMResult('读取 AI 模型配置失败: ' + e);
+      }
+    }
+
+    function closeLLMModal() {
+      document.getElementById('llmModal').classList.remove('open');
+    }
+
+    function renderProviderHints(pid, fillDefaults) {
+      const p = llmPresetsMap[pid];
+      if (!p) return;
+      document.getElementById('llmProviderNote').textContent = p.note || '';
+      if (fillDefaults) {
+        document.getElementById('llmBaseUrl').value = p.default_base_url || '';
+        document.getElementById('llmModel').value = p.default_model || '';
+        document.getElementById('llmSendImg').checked = !!p.supports_vision;
+      }
+      const chips = document.getElementById('llmModelChips');
+      chips.innerHTML = (p.suggested_models || []).map(m =>
+        `<button type="button" onclick="document.getElementById('llmModel').value='${m}'">${m}</button>`
+      ).join('');
+    }
+
+    function onLLMProviderChange() {
+      const pid = document.getElementById('llmProvider').value;
+      renderProviderHints(pid, true);
+    }
+
+    function showLLMResult(msg) {
+      const el = document.getElementById('llmTestResult');
+      el.style.display = 'block';
+      el.textContent = msg;
+    }
+
+    async function saveLLMConfig(clearKey = false) {
+      const payload = {
+        enabled: document.getElementById('llmEnabled').checked,
+        provider: document.getElementById('llmProvider').value,
+        base_url: document.getElementById('llmBaseUrl').value.trim(),
+        model: document.getElementById('llmModel').value.trim(),
+        api_key: document.getElementById('llmApiKey').value.trim() || null,
+        clear_api_key: clearKey,
+        send_screenshot: document.getElementById('llmSendImg').checked,
+        opening_plan_enabled: document.getElementById('llmOpeningPlan').checked,
+        voice_announce: document.getElementById('llmVoice').checked,
+        auto_interval_sec: parseFloat(document.getElementById('llmInterval').value) || 0,
+      };
+      const res = await fetch('/api/llm/config', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (data.ok) {
+        const st = data.llm;
+        document.getElementById('llmApiKey').value = '';
+        document.getElementById('llmKeyHint').textContent =
+          st.has_api_key ? `已保存 Key: ${st.api_key_masked}（不修改请留空）` : '尚未填写 API Key';
+        showLLMResult(`已保存配置：${st.provider} / ${st.model}（${st.enabled ? '已启用' : '未启用'}）`);
+      }
+      return data;
+    }
+
+    async function clearLLMApiKey() {
+      await saveLLMConfig(true);
+    }
+
+    async function testLLMConfig() {
+      const btn = document.getElementById('btnTestLLM');
+      btn.disabled = true;
+      btn.textContent = '测试中...';
+      try {
+        await saveLLMConfig(false);
+        const res = await fetch('/api/llm/test', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok) {
+          showLLMResult(`连接成功！（${data.provider} / ${data.model}，耗时 ${data.latency_ms} ms）\n回复：${data.reply || 'OK'}`);
+        } else {
+          showLLMResult(`连接失败（${data.latency_ms || 0} ms）：\n${data.error || '未知错误'}`);
+        }
+      } catch (e) {
+        showLLMResult('测试请求失败: ' + e);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '测试连接';
+      }
+    }
+
+    async function runAnalyzeNow() {
+      const btn = document.getElementById('btnAnalyzeNow');
+      btn.disabled = true;
+      btn.textContent = 'AI 分析画面中...';
+      try {
+        const res = await fetch('/api/llm/analyze_now', { method: 'POST' });
+        const data = await res.json();
+        if (!data.ok) {
+          document.getElementById('aiPriorityCall').textContent = data.error || (data.advice && data.advice.error) || 'AI 分析失败';
+        }
+      } catch (e) {
+        document.getElementById('aiPriorityCall').textContent = 'AI 分析请求失败: ' + e;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '立即 AI 分析画面';
+      }
     }
 
     async function openUpdateModal() {
@@ -770,6 +1013,21 @@
         updBtn.textContent = '检查更新';
         updBtn.classList.remove('update-ready');
       }
+      const llmBtn = document.getElementById('btnLLM');
+      const aiTag = document.getElementById('aiModelTag');
+      if (payload.llm_enabled && payload.llm_ready) {
+        llmBtn.textContent = payload.llm_busy ? `AI 思考中...` : `AI: ${payload.llm_model}`;
+        llmBtn.classList.add('ai-on');
+        aiTag.textContent = `${payload.llm_provider} · ${payload.llm_model}${payload.llm_busy ? ' (分析中)' : ''}`;
+      } else if (payload.llm_enabled && !payload.llm_ready) {
+        llmBtn.textContent = 'AI：待填 Key';
+        llmBtn.classList.remove('ai-on');
+        aiTag.textContent = '已勾选启用，请填写 API Key';
+      } else {
+        llmBtn.textContent = 'AI 大模型：关';
+        llmBtn.classList.remove('ai-on');
+        aiTag.textContent = '未开启（可接入 Gemini/千问/DeepSeek/Ollama）';
+      }
       document.getElementById('modeBadge').textContent = (payload.mode || 'demo').toUpperCase();
       document.getElementById('btnDemo').classList.toggle('active', payload.mode === 'demo');
       document.getElementById('btnLive').classList.toggle('active', payload.mode === 'live');
@@ -862,6 +1120,32 @@
       }
       document.getElementById('roamCallout').textContent =
         (snap.best_roam && snap.best_roam.callout) ? snap.best_roam.callout : '暂未出现高价值抓边窗口，专注中路线权';
+
+      // AI Slow-Brain Opening Plan & Tactical Advice
+      const opBox = document.getElementById('aiOpeningBox');
+      if (snap.opening_plan && (snap.opening_plan.lane_plan || snap.opening_plan.jg_warning)) {
+        const op = snap.opening_plan;
+        opBox.style.display = 'block';
+        opBox.innerHTML =
+          `<div><span class="ai-plan-label">开局对线：</span>${op.lane_plan || '--'}</div>` +
+          `<div><span class="ai-plan-label">打野预警：</span>${op.jg_warning || '--'}</div>` +
+          `<div><span class="ai-plan-label">抓边重点：</span>${op.roam_target || '--'}</div>`;
+      } else {
+        opBox.style.display = 'none';
+      }
+      if (snap.ai_advice) {
+        const adv = snap.ai_advice;
+        if (adv.error) {
+          document.getElementById('aiPriorityCall').textContent = `AI 慢脑调用异常：${adv.error}`;
+          setList('aiReasons', []);
+        } else {
+          const modeTag = adv.used_screenshot ? '主画面视觉' : '结构化数据';
+          const actPrefix = adv.wave_action ? `【${adv.wave_action}】` : '';
+          document.getElementById('aiPriorityCall').textContent =
+            `${actPrefix}${adv.priority_call || '--'}  (${modeTag} · ${adv.latency_ms}ms)`;
+          setList('aiReasons', adv.reasoning || []);
+        }
+      }
 
       // Enemy Tracking Table
       const roleOrder = { TOP: 1, JUNGLE: 2, MIDDLE: 3, BOTTOM: 4, UTILITY: 5 };

@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Callable, List, Optional, Tuple
+
+import cv2
+import mss
+import numpy as np
+
+from lol_coach.config import LLMConfig
+from lol_coach.llm.providers import LLMClient
+from lol_coach.models import (
+    AITacticalAdvice,
+    GankAssessment,
+    GameState,
+    MinimapSnapshot,
+    OpeningMatchupPlan,
+    RoamOpportunity,
+    VoiceAlert,
+    WaveClockState,
+    WaveDecision,
+)
+
+logger = logging.getLogger(__name__)
+
+
+_OPENING_SYSTEM_PROMPT = (
+    "你是英雄联盟王者段位中单教练。根据双方10人阵容，只输出严格 JSON（不要多余文字），字段如下：\n"
+    '{"lane_plan":"1-3级对线权与核心换血思路(<=38字)",'
+    '"jg_warning":"敌方打野开野节奏与高危抓中节点(<=38字)",'
+    '"roam_target":"优先抓上还是抓下及原因(<=38字)",'
+    '"gank_bias":-15到15整数(正数表示本局更易被抓),'
+    '"roam_top_bias":-15到15整数(正数表示抓上收益高),'
+    '"roam_bot_bias":-15到15整数(正数表示抓下收益高)}'
+)
+
+_TACTICAL_SYSTEM_PROMPT = (
+    "你是英雄联盟王者段位中单实时语音教练。结合提供的结构化对局数据与游戏画面（如有，重点看敌方中单血量蓝量、线上小兵数量与站位），"
+    "给出立刻可执行的中单决策。只输出严格 JSON（不要多余文字）：\n"
+    '{"wave_action":"强推|控线|慢推|推线回城|推线游走|防抓后撤",'
+    '"priority_call":"一句可直接语音播报的极简指令(<=24字)",'
+    '"reasoning":["依据1(<=26字)","依据2(<=26字)"],'
+    '"confidence":0到100整数}'
+)
+
+
+def _clamp_bias(val: object) -> float:
+    try:
+        return max(-15.0, min(15.0, float(val)))
+    except Exception:
+        return 0.0
+
+
+def capture_main_screen_jpeg(monitor_index: int = 1, max_width: int = 768) -> Optional[bytes]:
+    """Capture a lightweight JPEG of the main game screen for VLM analysis (HP/mana bars & lane wave)."""
+    try:
+        with mss.mss() as sct:
+            monitors = sct.monitors
+            idx = monitor_index if 0 < monitor_index < len(monitors) else 1
+            mon = monitors[idx]
+            # Focus slightly inward to trim taskbars while keeping lane, HUD, and minimap visible
+            raw = sct.grab(mon)
+            frame = np.asarray(raw, dtype=np.uint8)
+            bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+            h, w = bgr.shape[:2]
+            if w > max_width:
+                scale = max_width / float(w)
+                bgr = cv2.resize(bgr, (max_width, int(h * scale)), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
+            return buf.tobytes() if ok else None
+    except Exception as exc:
+        logger.debug("Main screen capture failed: %s", exc)
+        return None
+
+
+def encode_frame_jpeg(frame: Optional[np.ndarray], max_width: int = 512) -> Optional[bytes]:
+    if frame is None or frame.size == 0:
+        return None
+    try:
+        h, w = frame.shape[:2]
+        img = frame
+        if w > max_width:
+            scale = max_width / float(w)
+            img = cv2.resize(frame, (max_width, int(h * scale)), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+        return buf.tobytes() if ok else None
+    except Exception:
+        return None
+
+
+class DualBrainCoach:
+    """Asynchronous Slow-Brain LLM/VLM Coach that enriches the 2ms local Fast Brain.
+
+    - Never blocks the main 4 FPS vision/decision tick.
+    - Generates a 1x Opening Matchup Plan per match and feeds bias adjustments into Fast Brain.
+    - Runs periodic or on-demand multimodal tactical analysis with main-screen screenshots.
+    """
+
+    def __init__(
+        self,
+        config: LLMConfig,
+        monitor_index: int = 1,
+        on_voice_alert: Optional[Callable[[VoiceAlert], None]] = None,
+    ) -> None:
+        self.config = config
+        self.monitor_index = monitor_index
+        self.on_voice_alert = on_voice_alert
+        self.client = LLMClient(config)
+
+        self._lock = threading.Lock()
+        self._match_signature: str = ""
+        self._opening_plan: Optional[OpeningMatchupPlan] = None
+        self._opening_in_flight: bool = False
+        self._latest_advice: Optional[AITacticalAdvice] = None
+        self._tactical_in_flight: bool = False
+        self._last_tactical_mono: float = 0.0
+
+    def update_config(self, config: LLMConfig) -> None:
+        with self._lock:
+            self.config = config
+            self.client = LLMClient(config)
+
+    def reset_match(self) -> None:
+        with self._lock:
+            self._match_signature = ""
+            self._opening_plan = None
+            self._opening_in_flight = False
+            self._latest_advice = None
+            self._tactical_in_flight = False
+            self._last_tactical_mono = 0.0
+
+    def get_state(self) -> Tuple[Optional[OpeningMatchupPlan], Optional[AITacticalAdvice], bool]:
+        with self._lock:
+            busy = self._opening_in_flight or self._tactical_in_flight
+            return self._opening_plan, self._latest_advice, busy
+
+    def get_fast_brain_biases(self) -> Tuple[float, float, float]:
+        """Return (gank_bias, roam_top_bias, roam_bot_bias) from the opening matchup plan."""
+        with self._lock:
+            if self._opening_plan is None:
+                return 0.0, 0.0, 0.0
+            return (
+                self._opening_plan.gank_bias,
+                self._opening_plan.roam_top_bias,
+                self._opening_plan.roam_bot_bias,
+            )
+
+    def maybe_schedule(
+        self,
+        game_state: GameState,
+        minimap: MinimapSnapshot,
+        wave_clock: WaveClockState,
+        gank: GankAssessment,
+        wave: WaveDecision,
+        roam_top: RoamOpportunity,
+        roam_bot: RoamOpportunity,
+        fallback_frame: Optional[np.ndarray] = None,
+    ) -> None:
+        """Non-blocking hook called every Fast-Brain tick to trigger opening plan / periodic analysis."""
+        if not self.config.enabled or not self.client.is_ready():
+            return
+
+        sig = self._build_match_signature(game_state)
+        now = time.monotonic()
+        trigger_opening = False
+        trigger_tactical = False
+
+        with self._lock:
+            if sig != self._match_signature:
+                self._match_signature = sig
+                self._opening_plan = None
+                self._latest_advice = None
+                self._last_tactical_mono = 0.0
+
+            if self.config.opening_plan_enabled and self._opening_plan is None and not self._opening_in_flight:
+                self._opening_in_flight = True
+                trigger_opening = True
+
+            interval = float(self.config.auto_interval_sec or 0.0)
+            if (
+                interval >= 10.0
+                and not self._tactical_in_flight
+                and (now - self._last_tactical_mono) >= interval
+            ):
+                self._tactical_in_flight = True
+                self._last_tactical_mono = now
+                trigger_tactical = True
+
+        if trigger_opening:
+            threading.Thread(
+                target=self._run_opening_plan,
+                args=(game_state,),
+                name="llm-opening",
+                daemon=True,
+            ).start()
+
+        if trigger_tactical:
+            threading.Thread(
+                target=self._run_tactical_analysis,
+                args=(game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame),
+                name="llm-tactical",
+                daemon=True,
+            ).start()
+
+    def trigger_manual_analysis(
+        self,
+        game_state: GameState,
+        minimap: MinimapSnapshot,
+        wave_clock: WaveClockState,
+        gank: GankAssessment,
+        wave: WaveDecision,
+        roam_top: RoamOpportunity,
+        roam_bot: RoamOpportunity,
+        fallback_frame: Optional[np.ndarray] = None,
+    ) -> AITacticalAdvice:
+        """Run an immediate synchronous tactical analysis (invoked by the dashboard '立即AI决策' button)."""
+        if not self.client.is_ready():
+            return AITacticalAdvice(
+                game_time=game_state.game_time,
+                error="请先在「AI 模型设置」中选择模型并填写 API Key",
+            )
+        with self._lock:
+            self._tactical_in_flight = True
+            self._last_tactical_mono = time.monotonic()
+        return self._run_tactical_analysis(
+            game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame
+        )
+
+    @staticmethod
+    def _build_match_signature(gs: GameState) -> str:
+        ids = sorted(f"{p.team}:{p.role}:{p.champ_id}" for p in gs.players)
+        return f"{gs.source}|{gs.ally_team}|" + ",".join(ids)
+
+    def _run_opening_plan(self, gs: GameState) -> None:
+        try:
+            ally_mid = gs.active_player()
+            allies_str = ", ".join(f"{p.role}:{p.zh_name}({'/'.join(p.summoner_spells)})" for p in gs.allies())
+            enemies_str = ", ".join(f"{p.role}:{p.zh_name}({'/'.join(p.summoner_spells)})" for p in gs.enemies())
+            side_zh = "蓝色方" if gs.ally_team == "ORDER" else "红色方"
+            prompt = (
+                f"我方({side_zh})，我玩中单：{ally_mid.zh_name if ally_mid else '中单'}。\n"
+                f"我方阵容：{allies_str}\n"
+                f"敌方阵容：{enemies_str}\n"
+                "请生成本局中单开局剧本 JSON。"
+            )
+            resp = self.client.complete_json(_OPENING_SYSTEM_PROMPT, prompt, image_jpeg=None, max_tokens=320)
+            if resp.ok and resp.parsed_json:
+                d = resp.parsed_json
+                plan = OpeningMatchupPlan(
+                    lane_plan=str(d.get("lane_plan", "")),
+                    jg_warning=str(d.get("jg_warning", "")),
+                    roam_target=str(d.get("roam_target", "")),
+                    gank_bias=_clamp_bias(d.get("gank_bias", 0.0)),
+                    roam_top_bias=_clamp_bias(d.get("roam_top_bias", 0.0)),
+                    roam_bot_bias=_clamp_bias(d.get("roam_bot_bias", 0.0)),
+                    provider=resp.provider,
+                    model=resp.model,
+                    latency_ms=resp.latency_ms,
+                )
+                with self._lock:
+                    self._opening_plan = plan
+        except Exception as exc:
+            logger.debug("Opening plan error: %s", exc)
+        finally:
+            with self._lock:
+                self._opening_in_flight = False
+
+    def _run_tactical_analysis(
+        self,
+        gs: GameState,
+        mm: MinimapSnapshot,
+        wc: WaveClockState,
+        gank: GankAssessment,
+        wave: WaveDecision,
+        roam_top: RoamOpportunity,
+        roam_bot: RoamOpportunity,
+        fallback_frame: Optional[np.ndarray],
+    ) -> AITacticalAdvice:
+        try:
+            ally_mid = gs.active_player()
+            v = gs.active_vitals
+            enemy_lines: List[str] = []
+            for p in gs.enemies():
+                tr = mm.champions.get(p.champ_id)
+                if p.is_dead:
+                    st = "阵亡"
+                elif tr and tr.visible:
+                    st = f"可见({tr.zone})"
+                elif tr and tr.last_seen_time is not None:
+                    st = f"迷雾消失{int(tr.missing_seconds(gs.game_time))}秒(最后在{tr.zone})"
+                else:
+                    st = "未露头"
+                enemy_lines.append(f"{p.role}:{p.zh_name} Lv.{p.level} {st}")
+
+            m = int(gs.game_time // 60)
+            s = int(gs.game_time % 60)
+            prompt = (
+                f"时间 {m:02d}:{s:02d} | 第{wc.wave_number}波({'炮车波' if wc.is_cannon_wave else '普通波'}) | "
+                f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s)\n"
+                f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{v.level} "
+                f"血量{int(v.hp_ratio*100)}% 资源{int(v.resource_ratio*100)}%({v.resource_type}) 金币{int(v.current_gold)}g\n"
+                f"三路兵线进度(0己方塔~100敌方塔): 上{int(mm.waves.top*100)}% 中{int(mm.waves.mid*100)}% 下{int(mm.waves.bot*100)}%\n"
+                f"敌方状态: {'; '.join(enemy_lines)}\n"
+                f"本地快脑参考: 被Gank风险{int(gank.probability)}%({gank.lean_label}), "
+                f"兵线建议={wave.label}, 抓上{int(roam_top.score)}分/抓下{int(roam_bot.score)}分。\n"
+                "请结合画面（如有）给出当前最精准的中单决策 JSON。"
+            )
+
+            img_bytes: Optional[bytes] = None
+            if self.client.supports_vision():
+                if gs.source == "live":
+                    img_bytes = capture_main_screen_jpeg(self.monitor_index)
+                if img_bytes is None:
+                    img_bytes = encode_frame_jpeg(fallback_frame)
+
+            resp = self.client.complete_json(_TACTICAL_SYSTEM_PROMPT, prompt, image_jpeg=img_bytes, max_tokens=280)
+            if resp.ok and resp.parsed_json:
+                d = resp.parsed_json
+                raw_reasons = d.get("reasoning")
+                reasons = [str(x) for x in raw_reasons] if isinstance(raw_reasons, list) else ([str(raw_reasons)] if raw_reasons else [])
+                advice = AITacticalAdvice(
+                    game_time=round(gs.game_time, 1),
+                    wave_action=str(d.get("wave_action", "")),
+                    priority_call=str(d.get("priority_call", "")),
+                    reasoning=reasons[:3],
+                    confidence=int(max(0, min(100, int(d.get("confidence", 75) or 75)))),
+                    used_screenshot=resp.used_screenshot,
+                    provider=resp.provider,
+                    model=resp.model,
+                    latency_ms=resp.latency_ms,
+                )
+                with self._lock:
+                    self._latest_advice = advice
+                if (
+                    self.config.voice_announce
+                    and advice.priority_call
+                    and self.on_voice_alert is not None
+                ):
+                    self.on_voice_alert(
+                        VoiceAlert(
+                            category="ai",
+                            priority=72,
+                            text=advice.priority_call,
+                            game_time=gs.game_time,
+                        )
+                    )
+                return advice
+
+            err_advice = AITacticalAdvice(
+                game_time=round(gs.game_time, 1),
+                provider=resp.provider,
+                model=resp.model,
+                latency_ms=resp.latency_ms,
+                error=resp.error or f"模型未返回有效 JSON: {resp.text[:120]}",
+            )
+            with self._lock:
+                self._latest_advice = err_advice
+            return err_advice
+        except Exception as exc:
+            err_advice = AITacticalAdvice(game_time=round(gs.game_time, 1), error=str(exc))
+            with self._lock:
+                self._latest_advice = err_advice
+            return err_advice
+        finally:
+            with self._lock:
+                self._tactical_in_flight = False

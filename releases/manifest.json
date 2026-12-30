@@ -1,11 +1,11 @@
 {
-  "version": "0.1.1",
+  "version": "0.2.0",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "修复从演示切实时对局残留幽灵英雄、优先解析国服rawChampionName拉取真实头像、空心环过滤防御塔误识别",
-  "zip_filename": "update_v0.1.1.zip",
-  "zip_size": 67791,
-  "sha256": "35532556ff6093316295d6aa730547869cac0ce3a9d6fefc31f86ef28e249455",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.1.1.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.1.1/LoL-Mid-Coach-v0.1.1-Portable.zip"
+  "changelog": "v0.2.0 双脑 AI 大模型教练：支持原生 Gemini（默认2.5 Flash）及通义千问/DeepSeek/智谱/豆包/OpenAI/中转站/本地Ollama 自由切换，新增开局阵容剧本与局内主画面即时视觉决策",
+  "zip_filename": "update_v0.2.0.zip",
+  "zip_size": 82533,
+  "sha256": "3c1b986679f92c372c47bbae935dea7a18b18abbcd9458fab787481eaa76227c",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.2.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.2.0/LoL-Mid-Coach-v0.2.0-Portable.zip"
 }

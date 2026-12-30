@@ -18,9 +18,11 @@ from lol_coach.capture import (
     ScreenMinimapSource,
     VideoMinimapSource,
 )
-from lol_coach.config import AppConfig, MinimapROI
+from lol_coach.config import AppConfig, LLMConfig, MinimapROI
 from lol_coach.data import DataDragonIconCache
 from lol_coach.engine import CoachCoordinator
+from lol_coach.llm import PROVIDER_PRESETS, DualBrainCoach, LLMClient
+from lol_coach.llm.providers import mask_api_key
 from lol_coach.models import CoachSnapshot, GameState
 from lol_coach.output.voice import VoiceAlertEngine
 from lol_coach.updater import AppUpdater, UpdateCheckResult
@@ -51,6 +53,19 @@ class DemoChampRequest(BaseModel):
 class UpdateConfigRequest(BaseModel):
     github_repo: str = ""
     manifest_url: str = ""
+
+
+class LLMConfigRequest(BaseModel):
+    enabled: bool = False
+    provider: str = "gemini"
+    api_key: Optional[str] = None  # None or empty keeps existing key unless clear_api_key=True
+    clear_api_key: bool = False
+    base_url: str = ""
+    model: str = ""
+    send_screenshot: bool = True
+    opening_plan_enabled: bool = True
+    auto_interval_sec: float = 35.0
+    voice_announce: bool = True
 
 
 class CoachRuntime:
@@ -86,8 +101,13 @@ class CoachRuntime:
             enabled=config.vision.use_ddragon_icons and mode != "demo",
         )
         self.tracker = MinimapTracker(config.vision, icon_cache=self.icon_cache)
-        self.coordinator = CoachCoordinator(config, self.tracker)
         self.voice = VoiceAlertEngine(config.voice)
+        self.dual_brain = DualBrainCoach(
+            config.llm,
+            monitor_index=config.capture.monitor_index,
+            on_voice_alert=self.voice.enqueue,
+        )
+        self.coordinator = CoachCoordinator(config, self.tracker, dual_brain=self.dual_brain)
 
         self.live_api = LiveClientAPIClient(config.live_api)
         self.screen_source = ScreenMinimapSource(config.capture.minimap_roi)
@@ -107,6 +127,7 @@ class CoachRuntime:
 
         self._lock = threading.Lock()
         self._latest_snapshot: Optional[Dict[str, Any]] = None
+        self._latest_tick_objs: Optional[tuple] = None
         self._status_message: str = "启动中..."
         self._running = False
         self._thread: Optional[threading.Thread] = None
@@ -215,8 +236,99 @@ class CoachRuntime:
             self.tracker.register_custom_templates(self.demo_provider.get_synthetic_templates())
             self.config.save(self.config_path)
 
+    def get_llm_status(self) -> Dict[str, Any]:
+        cfg = self.config.llm
+        _, _, busy = self.dual_brain.get_state()
+        return {
+            "enabled": cfg.enabled,
+            "provider": cfg.provider,
+            "base_url": cfg.base_url,
+            "model": cfg.model,
+            "has_api_key": bool(cfg.api_key.strip()),
+            "api_key_masked": mask_api_key(cfg.api_key),
+            "send_screenshot": cfg.send_screenshot,
+            "opening_plan_enabled": cfg.opening_plan_enabled,
+            "auto_interval_sec": cfg.auto_interval_sec,
+            "voice_announce": cfg.voice_announce,
+            "ready": self.dual_brain.client.is_ready(),
+            "busy": busy,
+            "presets": list(PROVIDER_PRESETS.values()),
+        }
+
+    def update_llm_config(self, req: LLMConfigRequest) -> Dict[str, Any]:
+        with self._lock:
+            cur = self.config.llm
+            if req.clear_api_key:
+                new_key = ""
+            elif req.api_key is not None and req.api_key.strip():
+                new_key = req.api_key.strip()
+            else:
+                new_key = cur.api_key
+
+            preset = PROVIDER_PRESETS.get(req.provider, PROVIDER_PRESETS["custom"])
+            new_cfg = LLMConfig(
+                enabled=bool(req.enabled),
+                provider=req.provider.strip() or "gemini",
+                api_key=new_key,
+                base_url=(req.base_url.strip() or preset["default_base_url"]),
+                model=(req.model.strip() or preset["default_model"]),
+                send_screenshot=bool(req.send_screenshot),
+                opening_plan_enabled=bool(req.opening_plan_enabled),
+                auto_interval_sec=max(0.0, float(req.auto_interval_sec)),
+                voice_announce=bool(req.voice_announce),
+                timeout_sec=cur.timeout_sec,
+            )
+            self.config.llm = new_cfg
+            self.dual_brain.update_config(new_cfg)
+            self.config.save(self.config_path)
+        return {"ok": True, "llm": self.get_llm_status()}
+
+    def test_llm_connection(self) -> Dict[str, Any]:
+        resp = self.dual_brain.client.test_connection()
+        return {
+            "ok": resp.ok,
+            "provider": resp.provider,
+            "model": resp.model,
+            "latency_ms": resp.latency_ms,
+            "reply": (resp.parsed_json or {}).get("reply") if resp.parsed_json else resp.text[:160],
+            "error": resp.error,
+        }
+
+    def analyze_with_llm_now(self) -> Dict[str, Any]:
+        with self._lock:
+            ctx = self._latest_tick_objs
+        if ctx is None:
+            return {"ok": False, "error": "当前暂无对局画面数据，请先进入演示模式或实时对局"}
+        gs, snap, frame = ctx
+        advice = self.dual_brain.trigger_manual_analysis(
+            game_state=gs,
+            minimap=snap.minimap,
+            wave_clock=snap.wave_clock,
+            gank=snap.gank,
+            wave=snap.wave,
+            roam_top=snap.roam_top,
+            roam_bot=snap.roam_bot,
+            fallback_frame=frame,
+        )
+        return {
+            "ok": not bool(advice.error),
+            "advice": {
+                "game_time": advice.game_time,
+                "wave_action": advice.wave_action,
+                "priority_call": advice.priority_call,
+                "reasoning": advice.reasoning,
+                "confidence": advice.confidence,
+                "used_screenshot": advice.used_screenshot,
+                "provider": advice.provider,
+                "model": advice.model,
+                "latency_ms": advice.latency_ms,
+                "error": advice.error,
+            },
+        }
+
     def get_latest_payload(self) -> Dict[str, Any]:
         ver_info = self.updater.current_version_info()
+        _, _, llm_busy = self.dual_brain.get_state()
         with self._lock:
             upd = self._last_update_check
             return {
@@ -229,6 +341,11 @@ class CoachRuntime:
                 "portable_mode": ver_info["portable_mode"],
                 "update_available": bool(upd and upd.update_available),
                 "latest_version": upd.latest_version if upd else ver_info["version"],
+                "llm_enabled": self.config.llm.enabled,
+                "llm_provider": self.config.llm.provider,
+                "llm_model": self.config.llm.model,
+                "llm_ready": self.dual_brain.client.is_ready(),
+                "llm_busy": llm_busy,
                 "roi": self.config.capture.minimap_roi.to_mss_region(),
                 "snapshot": self._latest_snapshot,
             }
@@ -244,7 +361,7 @@ class CoachRuntime:
                 if mode == "demo":
                     gs, frame = self.demo_provider.step(dt_sec=1.0)
                     snap, alerts = self.coordinator.process_tick(gs, frame, include_preview=True)
-                    self._publish(snap, alerts, status="演示模式运行中（模拟中单完整对局节奏）")
+                    self._publish(gs, frame, snap, alerts, status="演示模式运行中（模拟中单完整对局节奏）")
 
                 elif mode == "video" and self.video_source is not None:
                     frame = self.video_source.grab()
@@ -253,7 +370,7 @@ class CoachRuntime:
                     gs, _ = self.demo_provider.build_at_time(t)
                     gs.source = "video"
                     snap, alerts = self.coordinator.process_tick(gs, frame, include_preview=True)
-                    self._publish(snap, alerts, status=f"录像分析模式：{Path(self.video_path or '').name}")
+                    self._publish(gs, frame, snap, alerts, status=f"录像分析模式：{Path(self.video_path or '').name}")
 
                 else:  # live mode
                     now = time.monotonic()
@@ -267,6 +384,7 @@ class CoachRuntime:
                         preview = self.coordinator._encode_jpeg_b64(frame) if frame is not None else None
                         with self._lock:
                             self._status_message = "等待英雄联盟对局启动（未检测到 127.0.0.1:2999，可在左侧先校准小地图区域）"
+                            self._latest_tick_objs = None
                             self._latest_snapshot = {
                                 "waiting_for_game": True,
                                 "minimap_jpeg_b64": preview,
@@ -275,7 +393,13 @@ class CoachRuntime:
                         snap, alerts = self.coordinator.process_tick(
                             self._cached_live_state, frame, include_preview=True
                         )
-                        self._publish(snap, alerts, status="实时对局已连接（Live Client API + 小地图视觉）")
+                        self._publish(
+                            self._cached_live_state,
+                            frame,
+                            snap,
+                            alerts,
+                            status="实时对局已连接（Live Client API + 小地图视觉）",
+                        )
             except Exception as exc:
                 logger.exception("Runtime tick error: %s", exc)
                 with self._lock:
@@ -287,11 +411,19 @@ class CoachRuntime:
             sleep_for = max(0.05, target_sleep - elapsed)
             time.sleep(sleep_for)
 
-    def _publish(self, snap: CoachSnapshot, alerts: List[Any], status: str) -> None:
+    def _publish(
+        self,
+        gs: GameState,
+        frame: Any,
+        snap: CoachSnapshot,
+        alerts: List[Any],
+        status: str,
+    ) -> None:
         for al in alerts:
             self.voice.enqueue(al)
         snap_dict = snap.to_dict()
         with self._lock:
+            self._latest_tick_objs = (gs, snap, frame)
             self._latest_snapshot = snap_dict
             self._status_message = status
 
@@ -378,6 +510,24 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
         res = await asyncio.to_thread(runtime.apply_update_now)
         status_code = 200 if res.get("ok") else 400
         return JSONResponse(res, status_code=status_code)
+
+    @app.get("/api/llm/config")
+    async def get_llm_config() -> JSONResponse:
+        return JSONResponse(runtime.get_llm_status())
+
+    @app.post("/api/llm/config")
+    async def save_llm_config(req: LLMConfigRequest) -> JSONResponse:
+        return JSONResponse(runtime.update_llm_config(req))
+
+    @app.post("/api/llm/test")
+    async def test_llm() -> JSONResponse:
+        res = await asyncio.to_thread(runtime.test_llm_connection)
+        return JSONResponse(res)
+
+    @app.post("/api/llm/analyze_now")
+    async def llm_analyze_now() -> JSONResponse:
+        res = await asyncio.to_thread(runtime.analyze_with_llm_now)
+        return JSONResponse(res)
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

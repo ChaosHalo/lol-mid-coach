@@ -93,6 +93,20 @@ class UpdateConfig:
 
 
 @dataclass
+class LLMConfig:
+    enabled: bool = False
+    provider: str = "gemini"  # gemini | qwen | deepseek | zhipu | doubao | openai | ollama | custom
+    api_key: str = ""
+    base_url: str = "https://generativelanguage.googleapis.com/v1beta"
+    model: str = "gemini-2.5-flash"
+    send_screenshot: bool = True         # Send compressed main-screen crop to vision models
+    opening_plan_enabled: bool = True    # Generate 1x 0:00 matchup playbook per match
+    auto_interval_sec: float = 35.0      # Periodic slow-brain analysis (0 = manual button only)
+    voice_announce: bool = True          # Read short AI priority callout aloud
+    timeout_sec: float = 15.0
+
+
+@dataclass
 class AppConfig:
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     live_api: LiveAPIConfig = field(default_factory=LiveAPIConfig)
@@ -101,6 +115,7 @@ class AppConfig:
     server: ServerConfig = field(default_factory=ServerConfig)
     player: PlayerConfig = field(default_factory=PlayerConfig)
     update: UpdateConfig = field(default_factory=UpdateConfig)
+    llm: LLMConfig = field(default_factory=LLMConfig)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -119,6 +134,7 @@ class AppConfig:
         server = ServerConfig(**raw.get("server", {}))
         player = PlayerConfig(**raw.get("player", {}))
         update = UpdateConfig(**raw.get("update", {}))
+        llm = LLMConfig(**raw.get("llm", {}))
         return cls(
             capture=capture,
             live_api=live_api,
@@ -127,6 +143,7 @@ class AppConfig:
             server=server,
             player=player,
             update=update,
+            llm=llm,
         )
 
     @classmethod
