@@ -96,3 +96,72 @@ def test_win32_overlay_lifecycle_start_paint_stop() -> None:
         time.sleep(0.05)
     finally:
         ov.stop()
+
+
+def test_guide_stabilizer_prevents_arrow_jitter_and_river_ward_pingpong() -> None:
+    from lol_coach.engine.tactical_guide import TacticalGuideStabilizer
+    from lol_coach.models import GankAssessment, WaveDecision
+
+    demo = DemoScenarioProvider(size=280, demo_champion="Kled")
+    stab = TacticalGuideStabilizer(move_hold_sec=4.0, ward_hold_sec=8.0)
+
+    # Tick 0 at t=235s (regular laning, no objective within 50s): lean TOP -> locks TOP river ward & LEAN_TOP
+    gs0, _ = demo.build_at_time(235.0)
+    gs0.next_drake_time = 600.0
+    gs0.next_grubs_time = 600.0
+    wc0 = compute_wave_clock(gs0)
+    mm0 = MinimapSnapshot(
+        game_time=235.0,
+        champions={"Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50)},
+        waves=LaneWavePositions(top=0.5, mid=0.50, bot=0.5),
+    )
+    gank_top = GankAssessment(
+        probability=42.0, level="MEDIUM", lean_side="TOP", lean_label="靠上半区站位",
+        primary_threat=None, danger_radius_top=0.25, danger_radius_bot=0.45,
+    )
+    wave_hold = WaveDecision("FREEZE_HOLD", "中线稳健控线", "LOW", 7, False)
+    g0 = stab.update(gs0, mm0, wc0, gank_top, wave_hold, None)
+    assert g0.move.action_type == "LEAN_TOP"
+    assert g0.wards[0].name == "上河道像素草"
+
+    # Simulate noisy CV frames over next 3 seconds:
+    # - 1-frame CV teleport (0.12, 0.88), micro-jitter (0.508, 0.495), and lean_side flickering TOP <-> CENTER <-> BOT
+    noisy_cases = [
+        (235.5, (0.12, 0.88), "CENTER", 0.30, 0.31),  # 1-frame teleport + CENTER flicker
+        (236.0, (0.508, 0.495), "BOT", 0.36, 0.25),   # micro-jitter + brief BOT flip
+        (236.5, None, "CENTER", 0.28, 0.29),          # 1-frame CV occlusion + CENTER
+        (237.0, (0.505, 0.498), "BOT", 0.35, 0.25),   # still inside hold window
+    ]
+    for t_cur, pt, lean_s, d_top, d_bot in noisy_cases:
+        gs, _ = demo.build_at_time(t_cur)
+        gs.next_drake_time = 600.0
+        gs.next_grubs_time = 600.0
+        wc = compute_wave_clock(gs)
+        champs = {}
+        if pt is not None:
+            champs["Kled"] = TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=pt[0], y=pt[1])
+        mm = MinimapSnapshot(game_time=t_cur, champions=champs, waves=LaneWavePositions(top=0.5, mid=0.50, bot=0.5))
+        gk = GankAssessment(
+            probability=44.0, level="MEDIUM", lean_side=lean_s, lean_label="站中线",
+            primary_threat=None, danger_radius_top=d_top, danger_radius_bot=d_bot,
+        )
+        g_cur = stab.update(gs, mm, wc, gk, wave_hold, None)
+        # Origin stayed rock-solid (no teleport/jitter) and river ward NEVER flipped to BOT!
+        assert g_cur.move.waypoints[0] == g0.move.waypoints[0]
+        assert g_cur.move.action_type == "LEAN_TOP"
+        assert g_cur.wards[0].name == "上河道像素草"
+
+    # Emergency CRITICAL gank sustained for 2 ticks MUST preempt immediately!
+    gk_crit = GankAssessment(
+        probability=86.0, level="CRITICAL", lean_side="BOT", lean_label="靠下半区站位",
+        primary_threat="敌方打野 盲僧", danger_radius_top=0.85, danger_radius_bot=0.10,
+    )
+    g_crit = None
+    for t_cur in (237.5, 238.0):
+        gs, _ = demo.build_at_time(t_cur)
+        gs.next_drake_time = 600.0
+        gs.next_grubs_time = 600.0
+        g_crit = stab.update(gs, mm0, compute_wave_clock(gs), gk_crit, wave_hold, None)
+    assert g_crit is not None
+    assert g_crit.move.color == "red"
+    assert "高危立刻后撤" in g_crit.move.label

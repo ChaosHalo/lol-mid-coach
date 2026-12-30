@@ -1340,7 +1340,6 @@
       const canvas = document.getElementById('minimapCanvas');
       const ctx = canvas.getContext('2d');
       const W = canvas.width, H = canvas.height;
-      ctx.clearRect(0, 0, W, H);
 
       const renderOverlays = () => {
         if (!snap || snap.waiting_for_game) return;
@@ -1464,12 +1463,15 @@
       };
 
       if (snap && snap.minimap_jpeg_b64) {
-        bgImg.onload = () => {
-          ctx.drawImage(bgImg, 0, 0, W, H);
+        const nextImg = new Image();
+        nextImg.onload = () => {
+          ctx.clearRect(0, 0, W, H);
+          ctx.drawImage(nextImg, 0, 0, W, H);
           renderOverlays();
         };
-        bgImg.src = `data:image/jpeg;base64,${snap.minimap_jpeg_b64}`;
+        nextImg.src = `data:image/jpeg;base64,${snap.minimap_jpeg_b64}`;
       } else {
+        ctx.clearRect(0, 0, W, H);
         ctx.fillStyle = '#0c1322';
         ctx.fillRect(0, 0, W, H);
         renderOverlays();

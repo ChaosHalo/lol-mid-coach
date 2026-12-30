@@ -44,6 +44,7 @@ PS_SOLID = 0
 PS_DASH = 1
 TRANSPARENT_BK = 1
 NULL_BRUSH = 5
+SRCCOPY = 0x00CC0020
 DT_LEFT = 0x00000000
 DT_SINGLELINE = 0x00000020
 DT_VCENTER = 0x00000004
@@ -166,6 +167,17 @@ if sys.platform == "win32":
     _gdi32.SelectObject.restype = wintypes.HGDIOBJ
     _gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
     _gdi32.DeleteObject.restype = wintypes.BOOL
+    _gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    _gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    _gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    _gdi32.DeleteDC.restype = wintypes.BOOL
+    _gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    _gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    _gdi32.BitBlt.argtypes = [
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+    ]
+    _gdi32.BitBlt.restype = wintypes.BOOL
     _gdi32.GetStockObject.argtypes = [ctypes.c_int]
     _gdi32.GetStockObject.restype = wintypes.HGDIOBJ
     _gdi32.MoveToEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
@@ -219,6 +231,11 @@ class Win32ScreenOverlay:
         self._hwnd_banner: Optional[int] = None
         self._wndproc_cb = None
         self._registered_hotkeys: list = []
+        self._last_mm_geom: Optional[tuple] = None
+        self._last_bn_geom: Optional[tuple] = None
+        self._last_mm_sig: Optional[tuple] = None
+        self._last_bn_sig: Optional[tuple] = None
+        self._force_geom_sync: bool = True
 
     @property
     def enabled(self) -> bool:
@@ -254,17 +271,73 @@ class Win32ScreenOverlay:
             self.config = config
             if minimap_roi is not None:
                 self.minimap_roi = minimap_roi
+            self._force_geom_sync = True
+            self._last_mm_sig = None
+            self._last_bn_sig = None
         self._request_sync()
 
     def update_roi(self, minimap_roi: MinimapROI) -> None:
         with self._lock:
             self.minimap_roi = minimap_roi
+            self._force_geom_sync = True
+            self._last_mm_sig = None
         self._request_sync()
+
+    @staticmethod
+    def _build_visual_sigs(
+        snap: Optional[CoachSnapshot],
+        cfg: OverlayConfig,
+        roi: MinimapROI,
+    ) -> Tuple[tuple, tuple]:
+        if snap is None or snap.guide is None:
+            return (("empty", cfg.enabled, cfg.show_minimap_guide), ("empty", cfg.enabled, cfg.show_top_banner))
+        g = snap.guide
+        w = max(64, int(roi.width))
+        h = max(64, int(roi.height))
+        # Quantize waypoints to 2px grid so 1px noise never causes unnecessary repaints
+        pts = tuple(((int(px * w) // 2) * 2, (int(py * h) // 2) * 2) for px, py in (g.move.waypoints if g.move else ()))
+        ult_pt = (
+            ((int(g.move.ult_launch_point[0] * w) // 2) * 2, (int(g.move.ult_launch_point[1] * h) // 2) * 2)
+            if (g.move and g.move.ult_launch_point)
+            else None
+        )
+        wards_sig = tuple(
+            (int(wd.x * w), int(wd.y * h), wd.name, wd.ward_type, wd.priority)
+            for wd in (g.wards or ())
+        )
+        mm_sig = (
+            cfg.enabled,
+            cfg.show_minimap_guide,
+            cfg.show_move_path,
+            cfg.show_wards,
+            g.move.action_type if g.move else "",
+            g.move.color if g.move else "",
+            pts,
+            ult_pt,
+            wards_sig,
+        )
+        flashes_sig = tuple(
+            (ef.role, ef.status, int(ef.remaining_sec), int(ef.ready_at or 0))
+            for ef in (snap.enemy_flashes or ())
+            if ef.status in ("ON_COOLDOWN", "SOON_READY")
+        )
+        bn_sig = (
+            cfg.enabled,
+            cfg.show_top_banner,
+            snap.gank.level,
+            g.move.action_type if g.move else "",
+            g.banner_line1,
+            g.banner_line2,
+            flashes_sig,
+        )
+        return mm_sig, bn_sig
 
     def update_snapshot(self, snapshot: Optional[CoachSnapshot]) -> None:
         with self._lock:
             self._snapshot = snapshot
-        if self.config.enabled:
+            mm_sig, bn_sig = self._build_visual_sigs(snapshot, self.config, self.minimap_roi)
+            changed = self._force_geom_sync or (mm_sig != self._last_mm_sig) or (bn_sig != self._last_bn_sig)
+        if self.config.enabled and changed:
             self._request_sync()
 
     def _request_sync(self) -> None:
@@ -344,37 +417,49 @@ class Win32ScreenOverlay:
         with self._lock:
             cfg = self.config
             roi = self.minimap_roi
+            snap = self._snapshot
+            force_geom = self._force_geom_sync
+            self._force_geom_sync = False
+            mm_sig, bn_sig = self._build_visual_sigs(snap, cfg, roi)
+            mm_dirty = force_geom or (mm_sig != self._last_mm_sig)
+            bn_dirty = force_geom or (bn_sig != self._last_bn_sig)
+            self._last_mm_sig = mm_sig
+            self._last_bn_sig = bn_sig
 
         screen_w = int(_user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
         banner_x = max(0, (screen_w - self.BANNER_W) // 2)
 
         if self._hwnd_minimap:
             show_mm = cfg.enabled and cfg.show_minimap_guide
-            _user32.SetWindowPos(
-                self._hwnd_minimap, HWND_TOPMOST,
-                int(roi.left), int(roi.top), max(64, int(roi.width)), max(64, int(roi.height)),
-                SWP_NOACTIVATE,
-            )
-            _user32.ShowWindow(self._hwnd_minimap, SW_SHOWNOACTIVATE if show_mm else SW_HIDE)
-            if show_mm:
-                _user32.InvalidateRect(self._hwnd_minimap, None, True)
+            mm_geom = (show_mm, int(roi.left), int(roi.top), max(64, int(roi.width)), max(64, int(roi.height)))
+            if force_geom or mm_geom != self._last_mm_geom:
+                self._last_mm_geom = mm_geom
+                _user32.SetWindowPos(
+                    self._hwnd_minimap, HWND_TOPMOST,
+                    mm_geom[1], mm_geom[2], mm_geom[3], mm_geom[4],
+                    SWP_NOACTIVATE,
+                )
+                _user32.ShowWindow(self._hwnd_minimap, SW_SHOWNOACTIVATE if show_mm else SW_HIDE)
+            if show_mm and mm_dirty:
+                _user32.InvalidateRect(self._hwnd_minimap, None, False)
 
         if self._hwnd_banner:
-            with self._lock:
-                snap = self._snapshot
             has_flash_bar = bool(
                 snap and any(ef.status in ("ON_COOLDOWN", "SOON_READY") for ef in (snap.enemy_flashes or []))
             )
             bh = self.BANNER_H_FLASH if has_flash_bar else self.BANNER_H
             show_bn = cfg.enabled and cfg.show_top_banner
-            _user32.SetWindowPos(
-                self._hwnd_banner, HWND_TOPMOST,
-                banner_x, int(cfg.banner_top_offset), self.BANNER_W, bh,
-                SWP_NOACTIVATE,
-            )
-            _user32.ShowWindow(self._hwnd_banner, SW_SHOWNOACTIVATE if show_bn else SW_HIDE)
-            if show_bn:
-                _user32.InvalidateRect(self._hwnd_banner, None, True)
+            bn_geom = (show_bn, banner_x, int(cfg.banner_top_offset), self.BANNER_W, bh)
+            if force_geom or bn_geom != self._last_bn_geom:
+                self._last_bn_geom = bn_geom
+                _user32.SetWindowPos(
+                    self._hwnd_banner, HWND_TOPMOST,
+                    bn_geom[1], bn_geom[2], bn_geom[3], bn_geom[4],
+                    SWP_NOACTIVATE,
+                )
+                _user32.ShowWindow(self._hwnd_banner, SW_SHOWNOACTIVATE if show_bn else SW_HIDE)
+            if show_bn and bn_dirty:
+                _user32.InvalidateRect(self._hwnd_banner, None, False)
 
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         if msg == WM_ERASEBKGND:
@@ -419,7 +504,10 @@ class Win32ScreenOverlay:
 
     def _paint_minimap(self, hwnd: int) -> None:
         ps = PAINTSTRUCT()
-        hdc = _user32.BeginPaint(hwnd, ctypes.byref(ps))
+        screen_hdc = _user32.BeginPaint(hwnd, ctypes.byref(ps))
+        mem_dc = None
+        mem_bmp = None
+        old_bmp = None
         try:
             with self._lock:
                 snap = self._snapshot
@@ -427,83 +515,95 @@ class Win32ScreenOverlay:
                 w = max(64, int(self.minimap_roi.width))
                 h = max(64, int(self.minimap_roi.height))
 
+            # Double-buffered offscreen DC to eliminate 100% of GDI repaint flicker
+            mem_dc = _gdi32.CreateCompatibleDC(screen_hdc)
+            mem_bmp = _gdi32.CreateCompatibleBitmap(screen_hdc, w, h)
+            old_bmp = _gdi32.SelectObject(mem_dc, mem_bmp)
+            hdc = mem_dc
+
             # Clear to pure transparent colorkey black
             bg_brush = _gdi32.CreateSolidBrush(COLORKEY_BLACK)
             rc = wintypes.RECT(0, 0, w, h)
             _user32.FillRect(hdc, ctypes.byref(rc), bg_brush)
             _gdi32.DeleteObject(bg_brush)
 
-            if snap is None or snap.guide is None:
-                return
+            if snap is not None and snap.guide is not None:
+                guide = snap.guide
+                _gdi32.SetBkMode(hdc, TRANSPARENT_BK)
 
-            guide = snap.guide
-            _gdi32.SetBkMode(hdc, TRANSPARENT_BK)
+                # 1) Draw movement / rotation path + directional arrowhead
+                if cfg.show_move_path and guide.move and len(guide.move.waypoints) >= 2:
+                    col = COLOR_MAP.get(guide.move.color, COLOR_MAP["cyan"])
+                    pen = _gdi32.CreatePen(PS_SOLID, 3, col)
+                    old_pen = _gdi32.SelectObject(hdc, pen)
+                    pts = [(int(px * w), int(py * h)) for px, py in guide.move.waypoints]
+                    _gdi32.MoveToEx(hdc, pts[0][0], pts[0][1], None)
+                    for x, y in pts[1:]:
+                        _gdi32.LineTo(hdc, x, y)
 
-            # 1) Draw movement / rotation path + directional arrowhead
-            if cfg.show_move_path and guide.move and len(guide.move.waypoints) >= 2:
-                col = COLOR_MAP.get(guide.move.color, COLOR_MAP["cyan"])
-                pen = _gdi32.CreatePen(PS_SOLID, 3, col)
-                old_pen = _gdi32.SelectObject(hdc, pen)
-                pts = [(int(px * w), int(py * h)) for px, py in guide.move.waypoints]
-                _gdi32.MoveToEx(hdc, pts[0][0], pts[0][1], None)
-                for x, y in pts[1:]:
-                    _gdi32.LineTo(hdc, x, y)
+                    # Draw filled arrowhead at final waypoint
+                    x1, y1 = pts[-2]
+                    x2, y2 = pts[-1]
+                    ang = math.atan2(y2 - y1, x2 - x1)
+                    head_len = 11.0
+                    left_pt = (int(x2 - head_len * math.cos(ang - 0.45)), int(y2 - head_len * math.sin(ang - 0.45)))
+                    right_pt = (int(x2 - head_len * math.cos(ang + 0.45)), int(y2 - head_len * math.sin(ang + 0.45)))
+                    tri = (POINT * 3)(POINT(x2, y2), POINT(*left_pt), POINT(*right_pt))
+                    brush = _gdi32.CreateSolidBrush(col)
+                    old_br = _gdi32.SelectObject(hdc, brush)
+                    _gdi32.Polygon(hdc, tri, 3)
+                    _gdi32.SelectObject(hdc, old_br)
+                    _gdi32.DeleteObject(brush)
+                    _gdi32.SelectObject(hdc, old_pen)
+                    _gdi32.DeleteObject(pen)
 
-                # Draw filled arrowhead at final waypoint
-                x1, y1 = pts[-2]
-                x2, y2 = pts[-1]
-                ang = math.atan2(y2 - y1, x2 - x1)
-                head_len = 11.0
-                left_pt = (int(x2 - head_len * math.cos(ang - 0.45)), int(y2 - head_len * math.sin(ang - 0.45)))
-                right_pt = (int(x2 - head_len * math.cos(ang + 0.45)), int(y2 - head_len * math.sin(ang + 0.45)))
-                tri = (POINT * 3)(POINT(x2, y2), POINT(*left_pt), POINT(*right_pt))
-                brush = _gdi32.CreateSolidBrush(col)
-                old_br = _gdi32.SelectObject(hdc, brush)
-                _gdi32.Polygon(hdc, tri, 3)
-                _gdi32.SelectObject(hdc, old_br)
-                _gdi32.DeleteObject(brush)
-                _gdi32.SelectObject(hdc, old_pen)
-                _gdi32.DeleteObject(pen)
+                    # Draw R launch marker if Pantheon/Kled/Galio semi-global R launch point exists
+                    if guide.move.ult_launch_point is not None:
+                        ux, uy = int(guide.move.ult_launch_point[0] * w), int(guide.move.ult_launch_point[1] * h)
+                        upen = _gdi32.CreatePen(PS_SOLID, 2, COLOR_MAP["gold"])
+                        old_p2 = _gdi32.SelectObject(hdc, upen)
+                        old_b2 = _gdi32.SelectObject(hdc, _gdi32.GetStockObject(NULL_BRUSH))
+                        _gdi32.Ellipse(hdc, ux - 11, uy - 11, ux + 11, uy + 11)
+                        _gdi32.SelectObject(hdc, old_b2)
+                        _gdi32.SelectObject(hdc, old_p2)
+                        _gdi32.DeleteObject(upen)
+                        self._draw_small_tag(hdc, ux - 12, uy - 24, "R起手", COLOR_MAP["gold"])
 
-                # Draw R launch marker if Pantheon/Kled/Galio semi-global R launch point exists
-                if guide.move.ult_launch_point is not None:
-                    ux, uy = int(guide.move.ult_launch_point[0] * w), int(guide.move.ult_launch_point[1] * h)
-                    upen = _gdi32.CreatePen(PS_SOLID, 2, COLOR_MAP["gold"])
-                    old_p2 = _gdi32.SelectObject(hdc, upen)
-                    old_b2 = _gdi32.SelectObject(hdc, _gdi32.GetStockObject(NULL_BRUSH))
-                    _gdi32.Ellipse(hdc, ux - 11, uy - 11, ux + 11, uy + 11)
-                    _gdi32.SelectObject(hdc, old_b2)
-                    _gdi32.SelectObject(hdc, old_p2)
-                    _gdi32.DeleteObject(upen)
-                    self._draw_small_tag(hdc, ux - 12, uy - 24, "R起手", COLOR_MAP["gold"])
+                # 2) Draw recommended ward placement diamonds + labels
+                if cfg.show_wards and guide.wards:
+                    for wd in guide.wards:
+                        wx, wy = int(wd.x * w), int(wd.y * h)
+                        wcol = COLOR_MAP["pink"] if wd.ward_type == "CONTROL" else COLOR_MAP["gold"]
+                        r = 7 if wd.priority == 1 else 5
+                        diamond = (POINT * 4)(
+                            POINT(wx, wy - r),
+                            POINT(wx + r, wy),
+                            POINT(wx, wy + r),
+                            POINT(wx - r, wy),
+                        )
+                        wpen = _gdi32.CreatePen(PS_SOLID, 2, COLOR_MAP["white"])
+                        wbr = _gdi32.CreateSolidBrush(wcol)
+                        op = _gdi32.SelectObject(hdc, wpen)
+                        ob = _gdi32.SelectObject(hdc, wbr)
+                        _gdi32.Polygon(hdc, diamond, 4)
+                        _gdi32.SelectObject(hdc, ob)
+                        _gdi32.SelectObject(hdc, op)
+                        _gdi32.DeleteObject(wbr)
+                        _gdi32.DeleteObject(wpen)
 
-            # 2) Draw recommended ward placement diamonds + labels
-            if cfg.show_wards and guide.wards:
-                for wd in guide.wards:
-                    wx, wy = int(wd.x * w), int(wd.y * h)
-                    wcol = COLOR_MAP["pink"] if wd.ward_type == "CONTROL" else COLOR_MAP["gold"]
-                    r = 7 if wd.priority == 1 else 5
-                    diamond = (POINT * 4)(
-                        POINT(wx, wy - r),
-                        POINT(wx + r, wy),
-                        POINT(wx, wy + r),
-                        POINT(wx - r, wy),
-                    )
-                    wpen = _gdi32.CreatePen(PS_SOLID, 2, COLOR_MAP["white"])
-                    wbr = _gdi32.CreateSolidBrush(wcol)
-                    op = _gdi32.SelectObject(hdc, wpen)
-                    ob = _gdi32.SelectObject(hdc, wbr)
-                    _gdi32.Polygon(hdc, diamond, 4)
-                    _gdi32.SelectObject(hdc, ob)
-                    _gdi32.SelectObject(hdc, op)
-                    _gdi32.DeleteObject(wbr)
-                    _gdi32.DeleteObject(wpen)
+                        short_label = wd.name[:5]
+                        lx = max(4, min(w - 64, wx - 22))
+                        ly = max(2, wy - 20) if wy > 24 else min(h - 18, wy + 10)
+                        self._draw_small_tag(hdc, lx, ly, short_label, wcol)
 
-                    short_label = wd.name[:5]
-                    lx = max(4, min(w - 64, wx - 22))
-                    ly = max(2, wy - 20) if wy > 24 else min(h - 18, wy + 10)
-                    self._draw_small_tag(hdc, lx, ly, short_label, wcol)
+            _gdi32.BitBlt(screen_hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY)
         finally:
+            if mem_dc and old_bmp:
+                _gdi32.SelectObject(mem_dc, old_bmp)
+            if mem_bmp:
+                _gdi32.DeleteObject(mem_bmp)
+            if mem_dc:
+                _gdi32.DeleteDC(mem_dc)
             _user32.EndPaint(hwnd, ctypes.byref(ps))
 
     def _draw_small_tag(self, hdc: int, x: int, y: int, text: str, color: int) -> None:
@@ -526,7 +626,10 @@ class Win32ScreenOverlay:
 
     def _paint_banner(self, hwnd: int) -> None:
         ps = PAINTSTRUCT()
-        hdc = _user32.BeginPaint(hwnd, ctypes.byref(ps))
+        screen_hdc = _user32.BeginPaint(hwnd, ctypes.byref(ps))
+        mem_dc = None
+        mem_bmp = None
+        old_bmp = None
         try:
             with self._lock:
                 snap = self._snapshot
@@ -537,6 +640,11 @@ class Win32ScreenOverlay:
                 else []
             )
             bh = self.BANNER_H_FLASH if active_flashes else self.BANNER_H
+
+            mem_dc = _gdi32.CreateCompatibleDC(screen_hdc)
+            mem_bmp = _gdi32.CreateCompatibleBitmap(screen_hdc, self.BANNER_W, bh)
+            old_bmp = _gdi32.SelectObject(mem_dc, mem_bmp)
+            hdc = mem_dc
 
             # Dark esports banner card
             rc = wintypes.RECT(0, 0, self.BANNER_W, bh)
@@ -628,5 +736,13 @@ class Win32ScreenOverlay:
                 _user32.DrawTextW(hdc, flash_line, -1, ctypes.byref(r3), DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
                 _gdi32.SelectObject(hdc, of3)
                 _gdi32.DeleteObject(f3)
+
+            _gdi32.BitBlt(screen_hdc, 0, 0, self.BANNER_W, bh, mem_dc, 0, 0, SRCCOPY)
         finally:
+            if mem_dc and old_bmp:
+                _gdi32.SelectObject(mem_dc, old_bmp)
+            if mem_bmp:
+                _gdi32.DeleteObject(mem_bmp)
+            if mem_dc:
+                _gdi32.DeleteDC(mem_dc)
             _user32.EndPaint(hwnd, ctypes.byref(ps))

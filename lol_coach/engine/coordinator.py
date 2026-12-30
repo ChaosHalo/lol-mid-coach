@@ -12,7 +12,7 @@ from lol_coach.config import AppConfig
 from lol_coach.engine.flash_tracker import ROLE_ORDER, ROLE_ZH, EnemyFlashTracker
 from lol_coach.engine.gank_model import evaluate_gank_risk
 from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
-from lol_coach.engine.tactical_guide import evaluate_tactical_guide
+from lol_coach.engine.tactical_guide import TacticalGuideStabilizer
 from lol_coach.engine.wave_advisor import evaluate_wave_decision
 from lol_coach.engine.wave_clock import compute_wave_clock
 from lol_coach.llm.brain import DualBrainCoach
@@ -102,6 +102,7 @@ class CoachCoordinator:
         self.dual_brain = dual_brain
         self.hud_scanner = hud_scanner or HUDScanner()
         self.flash_tracker = flash_tracker or EnemyFlashTracker()
+        self.guide_stabilizer = TacticalGuideStabilizer()
         self._alerts_log: Deque[Dict[str, Any]] = deque(maxlen=25)
         self._last_gank_level: str = "LOW"
         self._last_wave_key: str = ""
@@ -116,6 +117,7 @@ class CoachCoordinator:
         self._last_obj_notified = None
         self.hud_scanner.reset()
         self.flash_tracker.reset()
+        self.guide_stabilizer.reset()
         if self.dual_brain is not None:
             self.dual_brain.reset_match()
 
@@ -205,7 +207,7 @@ class CoachCoordinator:
             tab_preview_b64=tab_preview_b64 if include_preview else None,
         )
 
-        guide = evaluate_tactical_guide(
+        guide = self.guide_stabilizer.update(
             game_state=game_state,
             minimap=minimap_snap,
             wave_clock=wave_clock,
