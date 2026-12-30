@@ -71,3 +71,46 @@ def test_auto_switch_from_demo_to_live_when_match_detected(tmp_path: Path) -> No
         assert runtime.mode == "live"
     finally:
         runtime.stop()
+
+
+def test_system_refresh_reset_and_restart_hooks(tmp_path: Path) -> None:
+    from lol_coach.capture.live_api import LiveClientAPIClient
+
+    cfg = AppConfig()
+    cfg.voice.enabled = False
+    cfg.vision.use_ddragon_icons = False
+
+    restarted = {"called": False}
+
+    def on_restart() -> None:
+        restarted["called"] = True
+
+    fake_live = LiveClientAPIClient.parse_allgamedata(
+        {
+            "gameData": {"gameTime": 180.0},
+            "activePlayer": {"riotId": "Tester#1", "level": 4, "abilities": {"Q": {"abilityLevel": 2}, "R": {"abilityLevel": 0}}},
+            "allPlayers": [
+                {"riotId": "Tester#1", "rawChampionName": "game_character_displayname_Galio", "team": "ORDER", "position": "MIDDLE", "level": 4}
+            ],
+            "events": {"Events": []},
+        }
+    )
+
+    runtime = CoachRuntime(cfg, tmp_path / "config.json", mode="live", on_request_restart=on_restart)
+    runtime.live_api.poll = lambda: fake_live  # type: ignore[method-assign]
+
+    ref = runtime.force_refresh_now()
+    assert ref["ok"] is True
+    assert ref["connected"] is True
+    assert ref["champ"] == "加里奥"
+    assert runtime.get_latest_payload()["boot_id"]
+
+    rst = runtime.reset_match_now()
+    assert rst["ok"] is True
+    assert rst["connected"] is True
+
+    rep = runtime.request_restart_now()
+    assert rep["ok"] is True
+    assert rep["restarting"] is True
+    time.sleep(0.5)
+    assert restarted["called"] is True

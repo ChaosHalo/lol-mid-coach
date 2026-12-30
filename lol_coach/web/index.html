@@ -440,20 +440,15 @@
   <div class="topbar">
     <div class="brand">
       <h1>LoL 中单实时宏观助手</h1>
-      <span class="pill" id="versionBadge">v0.1.0</span>
-      <span class="pill" id="modeBadge">LIVE</span>
+      <span class="pill" id="versionBadge">v0.6.1</span>
+      <span class="pill" id="modeBadge">LIVE 实时</span>
       <span class="pill" id="clockBadge">00:00</span>
-      <span class="auto-champ-pill" id="autoChampBadge">🔍 等待对局自动识别英雄...</span>
+      <span class="auto-champ-pill" id="autoChampBadge" style="display:inline-block;">🔍 等待对局自动识别英雄...</span>
     </div>
     <div class="controls">
-      <span id="champSwitcher" style="display:none;align-items:center;gap:4px;margin-right:4px;">
-        <span style="font-size:11px;color:var(--muted);">演示模拟:</span>
-        <button id="btnChampKled" onclick="switchDemoChamp('Kled')">克烈</button>
-        <button id="btnChampGalio" onclick="switchDemoChamp('Galio')">加里奥</button>
-        <button id="btnChampPantheon" onclick="switchDemoChamp('Pantheon')">潘森</button>
-      </span>
-      <button id="btnDemo" onclick="switchMode('demo')">演示模式</button>
-      <button id="btnLive" onclick="switchMode('live')">实时对局</button>
+      <button id="btnRefresh" onclick="refreshNow()" title="立即重新采集实时对局数据并刷新界面">🔄 刷新</button>
+      <button id="btnResetMatch" onclick="resetMatchNow()" title="清空本局追踪记忆、闪现倒计时与AI缓存并重新扫描">🧹 重置对局</button>
+      <button id="btnRestartApp" onclick="restartAssistant()" title="重启后台助手服务与屏幕叠加层" style="border-color:#d97706;color:#fde68a;">⚡ 重启助手</button>
       <button id="btnVoice" onclick="toggleVoice()">本地语音：开</button>
       <button id="btnWebSpeech" onclick="toggleBrowserSpeech()">网页语音：关</button>
       <button id="btnTestVoice" onclick="testVoice()">测试语音</button>
@@ -807,7 +802,9 @@
     let lastSpokenLogKey = "";
     let roiInitialized = false;
     let loadedAppVersion = "";
+    let loadedBootId = "";
     let waitingForUpdateReload = false;
+    let activeWs = null;
     let llmPresetsMap = {};
     let currentOverlayCfg = { enabled: false, show_minimap_guide: true, show_top_banner: true, show_wards: true, show_move_path: true, banner_top_offset: 18 };
     const bgImg = new Image();
@@ -819,20 +816,93 @@
       return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
     }
 
-    async function switchMode(mode) {
-      await fetch('/api/mode', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({mode})
-      });
+    async function refreshNow() {
+      const btn = document.getElementById('btnRefresh');
+      btn.disabled = true;
+      btn.textContent = '刷新中...';
+      try {
+        const res = await fetch('/api/system/refresh', { method: 'POST' });
+        const data = await res.json();
+        if (data.message) document.getElementById('statusText').textContent = data.message;
+        const stRes = await fetch('/api/state');
+        const stData = await stRes.json();
+        renderState(stData);
+        if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
+          connectWS();
+        }
+        btn.textContent = '✓ 已刷新';
+      } catch (e) {
+        document.getElementById('statusText').textContent = '刷新失败，正在重新连接服务...';
+        location.reload();
+      } finally {
+        setTimeout(() => {
+          btn.disabled = false;
+          btn.textContent = '🔄 刷新';
+        }, 900);
+      }
     }
 
-    async function switchDemoChamp(champ_id) {
-      await fetch('/api/demo_champ', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({champ_id})
-      });
+    async function resetMatchNow() {
+      const btn = document.getElementById('btnResetMatch');
+      btn.disabled = true;
+      btn.textContent = '重置中...';
+      try {
+        const res = await fetch('/api/system/reset', { method: 'POST' });
+        const data = await res.json();
+        if (data.message) document.getElementById('statusText').textContent = data.message;
+        const stRes = await fetch('/api/state');
+        renderState(await stRes.json());
+        btn.textContent = '✓ 已重置';
+      } catch (e) {
+        document.getElementById('statusText').textContent = '重置对局失败: ' + e;
+      } finally {
+        setTimeout(() => {
+          btn.disabled = false;
+          btn.textContent = '🧹 重置对局';
+        }, 1000);
+      }
+    }
+
+    async function restartAssistant() {
+      const btn = document.getElementById('btnRestartApp');
+      btn.disabled = true;
+      btn.textContent = '重启中...';
+      document.getElementById('statusText').textContent = '正在重启中单助手服务与屏幕叠加层，请稍候...';
+      waitingForUpdateReload = true;
+      const oldBoot = loadedBootId;
+      try {
+        const res = await fetch('/api/system/restart', { method: 'POST' });
+        const data = await res.json();
+        if (!data.ok) {
+          document.getElementById('statusText').textContent = '重启失败：' + (data.error || '未知错误');
+          waitingForUpdateReload = false;
+          btn.disabled = false;
+          btn.textContent = '⚡ 重启助手';
+          return;
+        }
+      } catch (e) {
+        // Expected if server exits immediately
+      }
+      // Poll until the newly restarted instance responds with a fresh boot_id
+      const deadline = Date.now() + 25000;
+      const pollRestart = async () => {
+        if (Date.now() > deadline) {
+          location.reload();
+          return;
+        }
+        try {
+          const r = await fetch('/api/state', { cache: 'no-store' });
+          if (r.ok) {
+            const j = await r.json();
+            if (j.boot_id && j.boot_id !== oldBoot) {
+              location.reload();
+              return;
+            }
+          }
+        } catch (_) {}
+        setTimeout(pollRestart, 600);
+      };
+      setTimeout(pollRestart, 900);
     }
 
     function openOverlayModal() {
@@ -1413,6 +1483,14 @@
 
     function renderState(payload) {
       document.getElementById('statusText').textContent = payload.status || '';
+      if (payload.boot_id) {
+        if (!loadedBootId) {
+          loadedBootId = payload.boot_id;
+        } else if (payload.boot_id !== loadedBootId) {
+          location.reload();
+          return;
+        }
+      }
       if (payload.version) {
         document.getElementById('versionBadge').textContent = `v${payload.version}`;
         if (!loadedAppVersion) {
@@ -1454,20 +1532,12 @@
         llmBtn.classList.remove('ai-on');
         aiTag.textContent = '未开启（可接入 Gemini/千问/DeepSeek/Ollama）';
       }
-      document.getElementById('modeBadge').textContent =
-        payload.mode === 'live' ? 'LIVE 实时' : (payload.mode === 'demo' ? 'DEMO 演示' : (payload.mode || '').toUpperCase());
-      document.getElementById('btnDemo').classList.toggle('active', payload.mode === 'demo');
-      document.getElementById('btnLive').classList.toggle('active', payload.mode === 'live');
-      const switcher = document.getElementById('champSwitcher');
-      switcher.style.display = payload.mode === 'demo' ? 'inline-flex' : 'none';
+      const isWaiting = !payload.snapshot || !!payload.snapshot.waiting_for_game;
+      document.getElementById('modeBadge').textContent = isWaiting ? 'LIVE · 待机监听' : 'LIVE 实时';
       const autoPill = document.getElementById('autoChampBadge');
-      autoPill.style.display = payload.mode === 'live' ? 'inline-block' : 'none';
-      if (payload.mode === 'live' && (!payload.snapshot || payload.snapshot.waiting_for_game)) {
+      autoPill.style.display = 'inline-block';
+      if (isWaiting) {
         autoPill.textContent = '🔍 等待新对局自动识别英雄...';
-      }
-      for (const cid of ['Kled', 'Galio', 'Pantheon']) {
-        const el = document.getElementById(`btnChamp${cid}`);
-        if (el) el.classList.toggle('active', payload.demo_champion === cid);
       }
       voiceEnabled = !!payload.voice_enabled;
       updateVoiceBtn();
@@ -1781,12 +1851,16 @@
     function connectWS() {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      activeWs = ws;
       ws.onmessage = (ev) => {
         try { renderState(JSON.parse(ev.data)); } catch (e) {}
       };
       ws.onclose = () => {
-        document.getElementById('statusText').textContent = '连接断开，正在重连...';
-        setTimeout(connectWS, 1500);
+        if (activeWs === ws) activeWs = null;
+        document.getElementById('statusText').textContent = waitingForUpdateReload
+          ? '服务重启中，正在自动重连...'
+          : '连接断开，正在重连...';
+        setTimeout(connectWS, 1200);
       };
     }
     connectWS();

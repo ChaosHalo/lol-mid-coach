@@ -230,6 +230,7 @@ class CoachRuntime:
             self.tracker.register_custom_templates(self.demo_provider.get_synthetic_templates())
 
         self._lock = threading.Lock()
+        self.boot_id: str = f"{int(time.time() * 1000)}"
         self._latest_snapshot: Optional[Dict[str, Any]] = None
         self._latest_tick_objs: Optional[tuple] = None
         self._status_message: str = "启动中..."
@@ -660,12 +661,93 @@ class CoachRuntime:
             },
         }
 
+    def force_refresh_now(self) -> Dict[str, Any]:
+        """Immediately force-poll Riot Live API and re-sync tracker/HUD/overlay without waiting."""
+        polled = self.live_api.poll()
+        now = time.monotonic()
+        with self._lock:
+            self._last_api_poll = now
+            if self.mode != "live":
+                self.mode = "live"
+                self._manual_demo_override = False
+                self.icon_cache.enabled = self.config.vision.use_ddragon_icons
+            if polled is None:
+                self._cached_live_state = None
+                self._active_match_key = ""
+                self._last_live_game_time = 0.0
+                self._status_message = "已刷新：当前未检测到英雄联盟对局（自动监听 127.0.0.1:2999）"
+                self._latest_tick_objs = None
+                self.overlay.update_snapshot(None)
+                return {"ok": True, "connected": False, "message": "未检测到进行中的对局，已刷新监听状态"}
+
+            new_key = _build_live_match_key(polled)
+            if (not self._active_match_key) or (new_key != self._active_match_key) or (polled.game_time + 15.0 < self._last_live_game_time):
+                self._active_match_key = new_key
+                self._tab_captured_at = None
+                self._tab_preview_b64 = None
+                self._tab_jpeg_bytes = None
+                self._tab_jpeg_mono = 0.0
+                self.tracker.reset()
+                self.coordinator.reset_state()
+            self._last_live_game_time = float(polled.game_time)
+            self._cached_live_state = polled
+
+        ap = polled.active_player()
+        return {
+            "ok": True,
+            "connected": True,
+            "game_time": round(float(polled.game_time), 1),
+            "champ": ap.zh_name if ap else "",
+            "level": polled.effective_active_level(),
+            "message": f"已刷新实时对局：{ap.zh_name if ap else '中单'} Lv.{polled.effective_active_level()}",
+        }
+
+    def reset_match_now(self) -> Dict[str, Any]:
+        """Clear all match caches, timers, AI advice, and tracker memory, then re-poll immediately."""
+        with self._lock:
+            self._active_match_key = ""
+            self._last_live_game_time = 0.0
+            self._tab_captured_at = None
+            self._tab_preview_b64 = None
+            self._tab_jpeg_bytes = None
+            self._tab_jpeg_mono = 0.0
+            self._cached_live_state = None
+            self._latest_tick_objs = None
+            self.tracker.reset()
+            self.coordinator.reset_state()
+        self.overlay.update_snapshot(None)
+        refreshed = self.force_refresh_now()
+        return {
+            "ok": True,
+            "connected": refreshed.get("connected", False),
+            "message": "已重置本局追踪与计时状态" + ("并重新同步当前对局" if refreshed.get("connected") else "，等待新对局"),
+        }
+
+    def request_restart_now(self) -> Dict[str, Any]:
+        """Trigger a clean graceful restart of the assistant runtime & HTTP/WS server."""
+        if self.on_request_restart is None:
+            return {"ok": False, "error": "当前运行环境未绑定重启钩子"}
+
+        def _delayed_restart() -> None:
+            time.sleep(0.35)
+            if self.on_request_restart:
+                self.on_request_restart()
+
+        threading.Thread(target=_delayed_restart, name="manual-restart", daemon=True).start()
+        return {
+            "ok": True,
+            "restarting": True,
+            "portable_mode": self.updater.portable_mode,
+            "message": "正在重启中单助手服务，约 2 秒后自动刷新页面...",
+        }
+
     def get_latest_payload(self) -> Dict[str, Any]:
         ver_info = self.updater.current_version_info()
         _, _, llm_busy = self.dual_brain.get_state()
         with self._lock:
             upd = self._last_update_check
             return {
+                "boot_id": self.boot_id,
                 "mode": self.mode,
                 "status": self._status_message,
                 "voice_enabled": self.voice.enabled,
@@ -1006,6 +1088,20 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
     @app.post("/api/flash/clear")
     async def flash_clear(req: FlashClearRequest) -> JSONResponse:
         return JSONResponse(runtime.clear_enemy_flash(req.role))
+
+    @app.post("/api/system/refresh")
+    async def system_refresh() -> JSONResponse:
+        res = await asyncio.to_thread(runtime.force_refresh_now)
+        return JSONResponse(res)
+
+    @app.post("/api/system/reset")
+    async def system_reset() -> JSONResponse:
+        res = await asyncio.to_thread(runtime.reset_match_now)
+        return JSONResponse(res)
+
+    @app.post("/api/system/restart")
+    async def system_restart() -> JSONResponse:
+        return JSONResponse(runtime.request_restart_now())
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

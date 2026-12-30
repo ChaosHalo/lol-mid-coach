@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 import webbrowser
 from pathlib import Path
 
@@ -19,9 +20,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=("demo", "live", "video"),
+        choices=("live", "video", "demo"),
         default="live",
-        help="运行模式：live=实时对局自动监听（默认），demo=中单实战模拟演示，video=离线录像分析",
+        help="运行模式：live=实时对局自动监听（默认），video=离线录像分析",
     )
     parser.add_argument(
         "--video",
@@ -70,54 +71,62 @@ def main() -> None:
         else:
             config_path = app_dir / config_path
 
-    cfg = AppConfig.load(config_path)
-    if args.port is not None:
-        cfg.server.port = args.port
-    if args.no_voice:
-        cfg.voice.enabled = False
-
     if args.mode == "video" and not args.video:
         raise SystemExit("错误：--mode video 必须同时提供 --video <视频文件路径>")
 
-    restart_flag = {"requested": False}
-    server_holder: dict = {"server": None}
+    opened_browser = False
+    while True:
+        cfg = AppConfig.load(config_path)
+        if args.port is not None:
+            cfg.server.port = args.port
+        if args.no_voice:
+            cfg.voice.enabled = False
 
-    def request_update_restart() -> None:
-        restart_flag["requested"] = True
-        srv = server_holder.get("server")
-        if srv is not None:
-            srv.should_exit = True
+        restart_flag = {"requested": False}
+        server_holder: dict = {"server": None}
 
-    runtime = CoachRuntime(
-        config=cfg,
-        config_path=config_path,
-        mode=args.mode,
-        video_path=args.video,
-        app_dir=app_dir,
-        on_request_restart=request_update_restart,
-        auto_switch_live=True,
-    )
-    app = create_app(runtime)
-    url = f"http://{cfg.server.host}:{cfg.server.port}"
-    ver = runtime.updater.current_version_info()["version"]
-    logging.info("中单宏观助手 v%s 已启动 [%s] -> 副屏看板地址: %s", ver, args.mode.upper(), url)
+        def request_restart() -> None:
+            restart_flag["requested"] = True
+            srv = server_holder.get("server")
+            if srv is not None:
+                srv.should_exit = True
 
-    if not args.no_browser:
-        webbrowser.open(url)
+        runtime = CoachRuntime(
+            config=cfg,
+            config_path=config_path,
+            mode=args.mode,
+            video_path=args.video,
+            app_dir=app_dir,
+            on_request_restart=request_restart,
+            auto_switch_live=True,
+        )
+        app = create_app(runtime)
+        url = f"http://{cfg.server.host}:{cfg.server.port}"
+        ver = runtime.updater.current_version_info()["version"]
+        logging.info("中单宏观助手 v%s 已启动 [%s] -> 副屏看板地址: %s", ver, args.mode.upper(), url)
 
-    uv_config = uvicorn.Config(
-        app,
-        host=cfg.server.host,
-        port=cfg.server.port,
-        log_level="warning",
-    )
-    server = uvicorn.Server(uv_config)
-    server_holder["server"] = server
-    server.run()
+        if not args.no_browser and not opened_browser:
+            opened_browser = True
+            webbrowser.open(url)
 
-    if restart_flag["requested"]:
-        logging.info("检测到待应用更新，正在通知启动器切换新版并重启 (exit %d)...", RESTART_FOR_UPDATE_EXIT_CODE)
-        sys.exit(RESTART_FOR_UPDATE_EXIT_CODE)
+        uv_config = uvicorn.Config(
+            app,
+            host=cfg.server.host,
+            port=cfg.server.port,
+            log_level="warning",
+        )
+        server = uvicorn.Server(uv_config)
+        server_holder["server"] = server
+        server.run()
+
+        if restart_flag["requested"]:
+            if runtime.updater.portable_mode:
+                logging.info("正在通知启动器重启/应用更新 (exit %d)...", RESTART_FOR_UPDATE_EXIT_CODE)
+                sys.exit(RESTART_FOR_UPDATE_EXIT_CODE)
+            logging.info("正在热重启中单宏观助手服务...")
+            time.sleep(0.35)
+            continue
+        break
 
 
 if __name__ == "__main__":

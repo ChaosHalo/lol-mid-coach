@@ -1,11 +1,11 @@
 {
-  "version": "0.6.0",
+  "version": "0.6.1",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "v0.6.0: 默认LIVE模式自动发现新开对局并重置状态、4层自动识别本局英雄(无需手选)、实时采集双方10人Tab阵容/出装/战绩/符文及按Tab截图同步并接入防抓/抓边/兵线/明朗鞋闪现CD与AI慢脑",
-  "zip_filename": "update_v0.6.0.zip",
-  "zip_size": 123227,
-  "sha256": "0c114c926ba668345d3f8bf69808c66acbce8eb07a45a7315ae8cf769b5ad01c",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.6.0.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.6.0/LoL-Mid-Coach-v0.6.0-Portable.zip"
+  "changelog": "v0.6.1: 移除界面演示模式按钮改为纯实时模式，新增顶部「🔄 刷新」「🧹 重置对局」「⚡ 重启助手」按钮并支持无端口冲突热重启",
+  "zip_filename": "update_v0.6.1.zip",
+  "zip_size": 124515,
+  "sha256": "fbb7d2bbf1fc015281f799c46ea81267285be04627fb37b1cc8f01aa7cb57834",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.6.1.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.6.1/LoL-Mid-Coach-v0.6.1-Portable.zip"
 }
