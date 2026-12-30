@@ -123,12 +123,12 @@ class LiveClientAPIClient:
         spell_d = str(
             ((active_spells.get("summonerSpellOne") or {}).get("displayName"))
             or ((active_spells.get("summonerSpellOne") or {}).get("rawDisplayName"))
-            or "Flash"
+            or ""
         )
         spell_f = str(
             ((active_spells.get("summonerSpellTwo") or {}).get("displayName"))
             or ((active_spells.get("summonerSpellTwo") or {}).get("rawDisplayName"))
-            or "Ignite"
+            or ""
         )
 
         vitals = ActivePlayerVitals(
@@ -141,8 +141,8 @@ class LiveClientAPIClient:
             resource_type=str(stats_raw.get("resourceType", "MANA") or "MANA"),
             ability_levels=ability_levels,
             ability_names=ability_names,
-            summoner_d=spell_d,
-            summoner_f=spell_f,
+            summoner_d=spell_d or "Flash",
+            summoner_f=spell_f or "Ignite",
         )
 
         players: List[PlayerInfo] = []
@@ -180,7 +180,13 @@ class LiveClientAPIClient:
             is_active = bool(active_short and sname_short == active_short)
             if is_active:
                 ally_team = team
+                # Riot's live API puts summonerSpells on allPlayers rather than activePlayer
+                if not spell_d and len(spells) >= 1:
+                    vitals.summoner_d = spells[0]
+                if not spell_f and len(spells) >= 2:
+                    vitals.summoner_f = spells[1]
 
+            player_lv = vitals.level if (is_active and vitals.level > 0) else int(p_raw.get("level", 1) or 1)
             players.append(
                 PlayerInfo(
                     summoner_name=sname,
@@ -189,7 +195,7 @@ class LiveClientAPIClient:
                     zh_name=zh_label,
                     team=team,
                     role=role,
-                    level=int(p_raw.get("level", 1) or 1),
+                    level=player_lv,
                     is_dead=bool(p_raw.get("isDead", False)),
                     respawn_timer=float(p_raw.get("respawnTimer", 0.0) or 0.0),
                     cs=int(scores.get("creepScore", 0) or 0),

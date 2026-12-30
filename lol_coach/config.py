@@ -39,7 +39,7 @@ class CaptureConfig:
 @dataclass
 class LiveAPIConfig:
     base_url: str = "https://127.0.0.1:2999"
-    poll_interval_sec: float = 1.0
+    poll_interval_sec: float = 0.5
     timeout_sec: float = 0.8
 
 

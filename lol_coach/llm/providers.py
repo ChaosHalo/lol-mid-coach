@@ -255,6 +255,10 @@ class LLMClient:
                     used_screenshot=use_img,
                 )
             except requests.HTTPError as exc:
+                status_code = exc.response.status_code if exc.response is not None else 0
+                if status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                    time.sleep(0.6)
+                    continue
                 latency_ms = int((time.perf_counter() - t0) * 1000)
                 body = ""
                 if exc.response is not None:
@@ -264,7 +268,7 @@ class LLMClient:
                     latency_ms=latency_ms,
                     provider=provider_id,
                     model=model,
-                    error=f"HTTP {exc.response.status_code if exc.response else ''}: {body or exc}",
+                    error=f"HTTP {status_code or ''}: {body or exc}",
                 )
             except requests.RequestException as exc:
                 # Retry once on transient proxy SSL EOF / connection reset

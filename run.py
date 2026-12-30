@@ -95,6 +95,7 @@ def main() -> None:
         video_path=args.video,
         app_dir=app_dir,
         on_request_restart=request_update_restart,
+        auto_switch_live=True,
     )
     app = create_app(runtime)
     url = f"http://{cfg.server.host}:{cfg.server.port}"

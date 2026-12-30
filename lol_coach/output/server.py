@@ -113,6 +113,7 @@ class CoachRuntime:
         video_path: Optional[str] = None,
         app_dir: Optional[Path] = None,
         on_request_restart: Optional[Callable[[], None]] = None,
+        auto_switch_live: bool = False,
     ) -> None:
         self.config = config
         self.config_path = config_path
@@ -120,6 +121,9 @@ class CoachRuntime:
         self.video_path = video_path
         self.app_dir = (app_dir or Path(__file__).resolve().parents[2]).resolve()
         self.on_request_restart = on_request_restart
+        self.auto_switch_live = bool(auto_switch_live)
+        self._manual_demo_override = False
+        self._live_probe_thread: Optional[threading.Thread] = None
 
         self.updater = AppUpdater(config.update, app_dir=self.app_dir)
         self._last_update_check: Optional[UpdateCheckResult] = None
@@ -197,6 +201,33 @@ class CoachRuntime:
             daemon=True,
         )
         self._update_scheduler_thread.start()
+        if self.auto_switch_live:
+            self._live_probe_thread = threading.Thread(
+                target=self._live_probe_loop,
+                name="live-auto-probe",
+                daemon=True,
+            )
+            self._live_probe_thread.start()
+
+    def _live_probe_loop(self) -> None:
+        """Background detector: if user is in Demo mode and enters a real LoL match, auto-switch to LIVE."""
+        while self._running:
+            for _ in range(4):
+                if not self._running:
+                    return
+                time.sleep(0.5)
+            if not self._running or self.mode != "demo":
+                continue
+            live_gs = self.live_api.poll()
+            if live_gs is None:
+                # Match ended (or not started); allow auto-switch next time a match starts
+                self._manual_demo_override = False
+                continue
+            if not self._manual_demo_override and self.mode == "demo":
+                ap = live_gs.active_player()
+                champ = ap.zh_name if ap else "中单"
+                logger.info("检测到英雄联盟实时对局（%s Lv.%d），自动切换为【实时对局 LIVE】模式", champ, live_gs.effective_active_level())
+                self.switch_mode("live", manual=False, initial_live_state=live_gs)
 
     def is_in_active_match(self) -> bool:
         """True only while a live League of Legends match is actively connected."""
@@ -357,18 +388,28 @@ class CoachRuntime:
         if self.video_source is not None:
             self.video_source.close()
 
-    def switch_mode(self, new_mode: str) -> None:
+    def switch_mode(
+        self,
+        new_mode: str,
+        manual: bool = True,
+        initial_live_state: Optional[GameState] = None,
+    ) -> None:
         if new_mode not in ("demo", "live", "video"):
             raise ValueError(f"Unsupported mode: {new_mode}")
         if new_mode == "video" and self.video_source is None:
             raise ValueError("Video mode requires --video path at startup")
         with self._lock:
+            if manual:
+                self._manual_demo_override = new_mode == "demo"
             self.mode = new_mode
+            self._cached_live_state = initial_live_state
+            self._last_api_poll = time.monotonic() if initial_live_state is not None else 0.0
             self.tracker.reset()
             self.coordinator.reset_state()
             self.icon_cache.enabled = self.config.vision.use_ddragon_icons and (new_mode != "demo")
             if new_mode == "demo":
                 self.tracker.register_custom_templates(self.demo_provider.get_synthetic_templates())
+        self.overlay.update_snapshot(None)
 
     def update_roi(self, roi: MinimapROI) -> None:
         with self._lock:
@@ -613,6 +654,7 @@ class CoachRuntime:
                     )
                     if self._cached_live_state is None:
                         # Still publish minimap & HUD previews so user can calibrate ROIs before game starts!
+                        self.overlay.update_snapshot(None)
                         preview = self.coordinator._encode_jpeg_b64(frame) if frame is not None else None
                         ab_prev = self.coordinator.hud_scanner._encode_ability_preview(ab_frame)
                         tm_prev = self.coordinator.hud_scanner._encode_teammates_preview(tm_frame)
@@ -694,7 +736,10 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
 
     @app.get("/api/config")
     async def get_config() -> JSONResponse:
-        return JSONResponse(runtime.config.to_dict())
+        cfg_dict = runtime.config.to_dict()
+        if "llm" in cfg_dict:
+            cfg_dict["llm"]["api_key"] = ""
+        return JSONResponse(cfg_dict)
 
     @app.post("/api/roi")
     async def update_roi(req: ROIUpdateRequest) -> JSONResponse:

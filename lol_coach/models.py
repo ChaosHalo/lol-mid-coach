@@ -61,13 +61,13 @@ class ActivePlayerVitals:
 
     @property
     def hp_ratio(self) -> float:
-        return self.current_health / self.max_health if self.max_health > 0 else 1.0
+        return max(0.0, min(1.0, self.current_health / self.max_health)) if self.max_health > 0 else 1.0
 
     @property
     def resource_ratio(self) -> float:
         if self.resource_max <= 0:
             return 1.0
-        return self.resource_value / self.resource_max
+        return max(0.0, min(1.0, self.resource_value / self.resource_max))
 
 
 @dataclass
@@ -149,6 +149,28 @@ class GameState:
             if p.is_active_player:
                 return p
         return self.get_by_role(self.ally_team, "MIDDLE")
+
+    def effective_active_level(self) -> int:
+        """Authoritative active player level (prefers Riot activePlayer.level in live games)."""
+        ap = self.active_player()
+        if self.source == "live":
+            if self.active_vitals.level > 0:
+                return int(self.active_vitals.level)
+            return int(ap.level) if ap else 1
+        if ap is not None and ap.level > 0:
+            return int(ap.level)
+        return max(1, int(self.active_vitals.level or 1))
+
+    def is_ult_learned(self) -> bool:
+        """True only when the active player is at least Lv.6 AND has learned R (when ability levels are known)."""
+        lv = self.effective_active_level()
+        if lv < 6:
+            return False
+        ab_lvs = self.active_vitals.ability_levels or {}
+        # In live games (or whenever real ability levels were populated), require R level >= 1
+        if self.source == "live" or sum(int(v or 0) for v in ab_lvs.values()) >= 2:
+            return int(ab_lvs.get("R", 0) or 0) > 0
+        return True
 
 
 @dataclass

@@ -149,9 +149,10 @@ def _evaluate_lane(
 
     # 5b) Semi-global Lv6 Ult spike (Pantheon / Kled / Galio / TwistedFate / Taliyah)
     r_state = hud.abilities.get("R") if hud is not None else None
+    ult_learned = game_state.is_ult_learned() and not (r_state is not None and r_state.status == "UNLEARNED")
     r_known_down = bool(r_state is not None and r_state.status == "ON_COOLDOWN")
     has_semi_global_lv6 = bool(
-        ally_mid and ally_mid.level >= 6 and mid_prof.semi_global_ult and not r_known_down
+        ally_mid and ult_learned and mid_prof.semi_global_ult and not r_known_down
     )
     if has_semi_global_lv6:
         score += 14.0
@@ -165,7 +166,7 @@ def _evaluate_lane(
         if mid_prof.champ_id in ("Kled", "Pantheon") and ally_jg_nearby and overextended:
             score += 5.0
             reasons.append(f"{mid_prof.zh_name}配合打野极易强开/越塔击杀")
-    elif ally_mid and ally_mid.level >= 6 and mid_prof.semi_global_ult and r_known_down:
+    elif ally_mid and ult_learned and mid_prof.semi_global_ult and r_known_down:
         rem = int(r_state.estimated_remaining) if r_state else 0
         reasons.append(f"{mid_prof.zh_name}大招冷却中（预计剩余约{rem}s），仅按常规走路游走评估")
 

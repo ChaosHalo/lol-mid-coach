@@ -40,3 +40,34 @@ def test_runtime_demo_loop_and_roi_update(tmp_path: Path) -> None:
         assert saved.capture.minimap_roi.width == 380
     finally:
         runtime.stop()
+
+
+def test_auto_switch_from_demo_to_live_when_match_detected(tmp_path: Path) -> None:
+    from lol_coach.capture.live_api import LiveClientAPIClient
+
+    cfg = AppConfig()
+    cfg.voice.enabled = False
+    cfg.voice.backend = "console"
+    cfg.vision.use_ddragon_icons = False
+
+    fake_live = LiveClientAPIClient.parse_allgamedata(
+        {
+            "gameData": {"gameTime": 200.0},
+            "activePlayer": {"riotId": "Tester#1", "level": 5, "abilities": {"Q": {"abilityLevel": 3}, "R": {"abilityLevel": 0}}},
+            "allPlayers": [
+                {"riotId": "Tester#1", "rawChampionName": "game_character_displayname_Kled", "team": "ORDER", "position": "MIDDLE", "level": 5}
+            ],
+            "events": {"Events": []},
+        }
+    )
+
+    runtime = CoachRuntime(cfg, tmp_path / "config.json", mode="demo", auto_switch_live=True)
+    runtime.live_api.poll = lambda: fake_live  # type: ignore[method-assign]
+    runtime.start()
+    try:
+        deadline = time.time() + 4.5
+        while runtime.mode != "live" and time.time() < deadline:
+            time.sleep(0.1)
+        assert runtime.mode == "live"
+    finally:
+        runtime.stop()

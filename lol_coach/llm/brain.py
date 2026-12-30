@@ -345,11 +345,18 @@ class DualBrainCoach:
 
             m = int(gs.game_time // 60)
             s = int(gs.game_time % 60)
+            eff_lv = gs.effective_active_level()
+            ult_guard = (
+                "自身大招R已学习。\n"
+                if gs.is_ult_learned()
+                else f"重要限制：我方当前仅Lv.{eff_lv}，大招R尚未学习(0级)，严禁建议开大/跳大/英雄登场！\n"
+            )
             prompt = (
                 f"时间 {m:02d}:{s:02d} | 第{wc.wave_number}波({'炮车波' if wc.is_cannon_wave else '普通波'}) | "
                 f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s)\n"
-                f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{v.level} "
+                f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{eff_lv} "
                 f"血量{int(v.hp_ratio*100)}% 资源{int(v.resource_ratio*100)}%({v.resource_type}) 金币{int(v.current_gold)}g\n"
+                f"{ult_guard}"
                 f"{hud_section}"
                 f"{flash_section}"
                 f"三路兵线进度(0己方塔~100敌方塔): 上{int(mm.waves.top*100)}% 中{int(mm.waves.mid*100)}% 下{int(mm.waves.bot*100)}%\n"

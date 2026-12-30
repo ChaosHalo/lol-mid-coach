@@ -24,7 +24,7 @@
   },
   "live_api": {
     "base_url": "https://127.0.0.1:2999",
-    "poll_interval_sec": 1.0,
+    "poll_interval_sec": 0.5,
     "timeout_sec": 0.8
   },
   "vision": {
@@ -58,7 +58,7 @@
       "Galio",
       "Pantheon"
     ],
-    "demo_champion": "Pantheon"
+    "demo_champion": "Kled"
   },
   "update": {
     "enabled": true,

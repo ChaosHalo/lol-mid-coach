@@ -200,9 +200,10 @@ def evaluate_wave_decision(
                     callout=f"{ally_prof.zh_name}立刻抢推中线，靠向{side_zh}配合{ally_jg.zh_name}打架",
                 )
 
-    # 7c) Semi-global Lv6 Mid (Pantheon / Kled / Galio): push & hover river ONLY when R is ready (or unknown)!
-    r_cd_down = bool(hud is not None and hud.abilities.get("R") and hud.abilities["R"].status == "ON_COOLDOWN")
-    if ally_mid and ally_mid.level >= 6 and ally_prof.semi_global_ult and not r_cd_down and gank.level in ("LOW", "MEDIUM"):
+    # 7c) Semi-global Lv6 Mid (Pantheon / Kled / Galio): push & hover river ONLY when R is learned & ready!
+    r_state = hud.abilities.get("R") if hud is not None else None
+    r_blocked = bool(r_state is not None and r_state.status in ("UNLEARNED", "ON_COOLDOWN"))
+    if ally_mid and game_state.is_ult_learned() and ally_prof.semi_global_ult and not r_blocked and gank.level in ("LOW", "MEDIUM"):
         verb = ally_prof.ult_verb or "半图大招支援"
         reasons.append(f"{ally_prof.zh_name}已到6级，核心节奏是推完线消失进河道找{verb}机会")
         reasons.append("不要在中路纯发育对刷，利用线权把压力辐射到边路")

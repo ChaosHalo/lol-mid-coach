@@ -53,9 +53,9 @@ def evaluate_tactical_guide(
     r_state = hud.abilities.get("R") if hud is not None else None
     r_ready = bool(
         ally_mid
-        and ally_mid.level >= 6
+        and game_state.is_ult_learned()
         and mid_prof.semi_global_ult
-        and not (r_state is not None and r_state.status == "ON_COOLDOWN")
+        and not (r_state is not None and r_state.status in ("UNLEARNED", "ON_COOLDOWN"))
     )
 
     # ------------------------------------------------------------------
@@ -304,7 +304,12 @@ def evaluate_tactical_guide(
     # ------------------------------------------------------------------
     primary_ward = wards[0] if wards else None
     ward_tag = f"插眼:{primary_ward.name}({'真眼' if primary_ward.ward_type == 'CONTROL' else '饰品眼'})" if primary_ward else ""
-    banner_line1 = f"防抓 {int(gank.probability)}%({gank.level}) | {wave.label} | {move.label}"
+    mode_tag = "实时" if game_state.source == "live" else ("录像" if game_state.source == "video" else "演示")
+    sec_i = max(0, int(game_state.game_time))
+    clock_str = f"{sec_i // 60:02d}:{sec_i % 60:02d}"
+    lv_num = game_state.effective_active_level()
+    champ_tag = f"{mid_prof.zh_name}Lv.{lv_num}"
+    banner_line1 = f"[{mode_tag} {clock_str} {champ_tag}] 防抓{int(gank.probability)}%({gank.level}) | {wave.label} | {move.label}"
     if ai_advice and ai_advice.priority_call and not ai_advice.error:
         banner_line2 = f"AI: {ai_advice.priority_call}  |  {ward_tag}"
     else:

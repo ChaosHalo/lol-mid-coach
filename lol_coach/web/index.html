@@ -1507,9 +1507,12 @@
       setList('gankFactors', gank.factors);
 
       const v = gs.active_vitals || {};
-      const hpPct = v.max_health ? Math.round((v.current_health / v.max_health) * 100) : 100;
-      const mpPct = v.resource_max ? Math.round((v.resource_value / v.resource_max) * 100) : 100;
-      const resLabel = (v.resource_type || '').toUpperCase() === 'COURAGE' ? '怒气' : '蓝量';
+      const hpPct = v.max_health ? Math.min(100, Math.max(0, Math.round((v.current_health / v.max_health) * 100))) : 100;
+      const mpPct = v.resource_max ? Math.min(100, Math.max(0, Math.round((v.resource_value / v.resource_max) * 100))) : 100;
+      const rType = (v.resource_type || '').toUpperCase();
+      const resLabel = ['COURAGE', 'GNARFURY', 'FURY', 'RAGE'].includes(rType)
+        ? '怒气'
+        : (rType === 'ENERGY' ? '能量' : '蓝量');
       document.getElementById('vitalsLine').textContent =
         `血量 ${hpPct}% | ${resLabel} ${mpPct}% | 金币 ${Math.round(v.current_gold || 0)}g`;
 
@@ -1567,6 +1570,9 @@
             `${actPrefix}${adv.priority_call || '--'}  (${modeTag} · ${adv.latency_ms}ms)`;
           setList('aiReasons', adv.reasoning || []);
         }
+      } else {
+        document.getElementById('aiPriorityCall').textContent = '等待 AI 慢脑自动分析或点击右侧「立即 AI 分析画面」...';
+        setList('aiReasons', []);
       }
 
       // Own Ability Cooldowns & Teammates HP/Ult Status
@@ -1677,6 +1683,9 @@
           u.rate = 1.15;
           window.speechSynthesis.speak(u);
         }
+      } else {
+        document.getElementById('alertsLog').innerHTML =
+          '<div class="alert-item" style="color:var(--muted);">暂无最新播报...</div>';
       }
     }
 
