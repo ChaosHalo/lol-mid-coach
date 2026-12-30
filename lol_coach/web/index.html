@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LoL 中单实时宏观助手 · 副屏看板</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --panel: #131b2c;
+      --panel-2: #19243a;
+      --border: #253452;
+      --text: #e6eefc;
+      --muted: #8ea2c8;
+      --accent: #38bdf8;
+      --gold: #f5c542;
+      --green: #22c55e;
+      --yellow: #eab308;
+      --orange: #f97316;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+      background: radial-gradient(circle at top right, #162238, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 16px;
+    }
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand h1 { font-size: 18px; font-weight: 700; letter-spacing: 0.4px; }
+    .pill {
+      font-size: 12px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #1f2e4a;
+      color: var(--accent);
+      border: 1px solid #2d4670;
+    }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+    button:hover { border-color: var(--accent); color: #fff; }
+    button.active { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
+    button.warn { background: #7c2d12; border-color: #f97316; }
+    button.update-ready {
+      background: linear-gradient(90deg, #15803d, #0f766e);
+      border-color: #22c55e;
+      color: #fff;
+      font-weight: 700;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 10, 20, 0.78);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 999;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      width: 100%;
+      max-width: 480px;
+      background: var(--panel);
+      border: 1px solid #35507c;
+      border-radius: 14px;
+      padding: 18px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.55);
+    }
+    .modal-card h3 { font-size: 17px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
+    .modal-note {
+      background: #0d1525;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--text);
+      margin: 10px 0;
+      white-space: pre-wrap;
+    }
+    .modal-input {
+      width: 100%;
+      background: #0c1322;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 9px;
+      font-size: 12px;
+      margin-top: 4px;
+    }
+
+    .status-bar {
+      font-size: 13px;
+      color: var(--muted);
+      margin-bottom: 14px;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 0 4px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 330px 1fr 340px;
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 1180px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .card h2 {
+      font-size: 14px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .minimap-wrap {
+      position: relative;
+      width: 280px;
+      height: 280px;
+      margin: 0 auto 12px;
+      border-radius: 10px;
+      overflow: hidden;
+      border: 2px solid #2c4168;
+      background: #080d16;
+    }
+    #minimapCanvas { width: 280px; height: 280px; display: block; }
+
+    .wave-bars { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+    .lane-row { display: grid; grid-template-columns: 36px 1fr 44px; align-items: center; gap: 8px; font-size: 12px; }
+    .bar-track {
+      height: 8px;
+      background: #0f172a;
+      border-radius: 99px;
+      position: relative;
+      overflow: hidden;
+      border: 1px solid #253452;
+    }
+    .bar-midline { position: absolute; left: 50%; top: 0; bottom: 0; width: 1px; background: #64748b; }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #2563eb, #38bdf8); border-radius: 99px; transition: width 0.25s; }
+
+    .gank-hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 12px;
+    }
+    .gank-score {
+      font-size: 46px;
+      font-weight: 800;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+    .level-badge {
+      display: inline-block;
+      padding: 4px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .lv-LOW { background: rgba(34,197,94,0.18); color: var(--green); border: 1px solid rgba(34,197,94,0.45); }
+    .lv-MEDIUM { background: rgba(234,179,8,0.18); color: var(--yellow); border: 1px solid rgba(234,179,8,0.45); }
+    .lv-HIGH { background: rgba(249,115,22,0.20); color: var(--orange); border: 1px solid rgba(249,115,22,0.5); }
+    .lv-CRITICAL { background: rgba(239,68,68,0.24); color: var(--red); border: 1px solid rgba(239,68,68,0.65); }
+
+    .lean-box {
+      background: #10203a;
+      border: 1px solid #2b4c7e;
+      border-radius: 10px;
+      padding: 10px 14px;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .lean-value { font-size: 18px; font-weight: 700; color: var(--accent); }
+    .callout-box {
+      background: #0e1626;
+      border-left: 3px solid var(--accent);
+      padding: 8px 12px;
+      border-radius: 6px;
+      font-size: 14px;
+      margin-bottom: 10px;
+      line-height: 1.5;
+    }
+    .reason-list { list-style: none; display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }
+    .reason-list li::before { content: "• "; color: var(--accent); }
+
+    .wave-action-title {
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--gold);
+      margin-bottom: 8px;
+    }
+    .meta-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .chip {
+      font-size: 12px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    .chip.cannon { border-color: var(--gold); color: var(--gold); }
+    .chip.obj { border-color: #a855f7; color: #d8b4fe; }
+
+    .roam-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .roam-box {
+      background: #0f1728;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+    }
+    .roam-box.recommended {
+      border-color: var(--green);
+      box-shadow: 0 0 14px rgba(34,197,94,0.22);
+    }
+    .roam-score { font-size: 28px; font-weight: 800; margin: 4px 0; }
+
+    .roi-form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+    .roi-form label { font-size: 11px; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+    .roi-form input {
+      background: #0c1322;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+    .presets { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+    .presets button { font-size: 11px; padding: 4px 8px; }
+
+    .alerts-log {
+      max-height: 250px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .alert-item {
+      background: #0e1626;
+      border: 1px solid #1e2d48;
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    .alert-time { color: var(--accent); font-weight: 700; margin-right: 6px; }
+    .track-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .track-table td, .track-table th { padding: 5px 4px; border-bottom: 1px solid #1c2942; text-align: left; }
+    .dot-vis { color: var(--green); }
+    .dot-fog { color: var(--orange); }
+    .dot-dead { color: #64748b; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <h1>LoL 中单实时宏观助手</h1>
+      <span class="pill" id="versionBadge">v0.1.0</span>
+      <span class="pill" id="modeBadge">DEMO</span>
+      <span class="pill" id="clockBadge">00:00</span>
+    </div>
+    <div class="controls">
+      <span id="champSwitcher" style="display:inline-flex;gap:4px;margin-right:4px;">
+        <button id="btnChampKled" onclick="switchDemoChamp('Kled')">克烈</button>
+        <button id="btnChampGalio" onclick="switchDemoChamp('Galio')">加里奥</button>
+        <button id="btnChampPantheon" onclick="switchDemoChamp('Pantheon')">潘森</button>
+      </span>
+      <button id="btnDemo" onclick="switchMode('demo')">演示模式</button>
+      <button id="btnLive" onclick="switchMode('live')">实时对局</button>
+      <button id="btnVoice" onclick="toggleVoice()">本地语音：开</button>
+      <button id="btnWebSpeech" onclick="toggleBrowserSpeech()">网页语音：关</button>
+      <button id="btnTestVoice" onclick="testVoice()">测试语音</button>
+      <button id="btnUpdate" onclick="openUpdateModal()">检查更新</button>
+    </div>
+  </div>
+
+  <div class="status-bar">
+    <span id="statusText">连接后端中...</span>
+    <span id="perfText">CV 耗时: -- ms | 我方英雄: --</span>
+  </div>
+
+  <div class="grid">
+    <!-- Left Column: Live Minimap + Wave Positions + ROI Calibration -->
+    <div>
+      <div class="card">
+        <h2>
+          <span>小地图视觉追踪</span>
+          <span id="detCount" style="font-size:12px;color:var(--accent);">敌0 / 友0</span>
+        </h2>
+        <div class="minimap-wrap">
+          <canvas id="minimapCanvas" width="280" height="280"></canvas>
+        </div>
+        <div class="wave-bars">
+          <div class="lane-row">
+            <span>上路</span>
+            <div class="bar-track"><div class="bar-midline"></div><div id="barTop" class="bar-fill" style="width:50%"></div></div>
+            <span id="txtTop">50%</span>
+          </div>
+          <div class="lane-row">
+            <span>中路</span>
+            <div class="bar-track"><div class="bar-midline"></div><div id="barMid" class="bar-fill" style="width:50%"></div></div>
+            <span id="txtMid">50%</span>
+          </div>
+          <div class="lane-row">
+            <span>下路</span>
+            <div class="bar-track"><div class="bar-midline"></div><div id="barBot" class="bar-fill" style="width:50%"></div></div>
+            <span id="txtBot">50%</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span>小地图截屏校准（ROI）</span></h2>
+        <div class="presets">
+          <button onclick="applyPreset(1640, 800, 280, 280)">1080p 默认</button>
+          <button onclick="applyPreset(2180, 1060, 380, 380)">2K (1440p)</button>
+          <button onclick="applyPreset(3280, 1600, 560, 560)">4K (2160p)</button>
+        </div>
+        <div class="roi-form">
+          <label>Left (X)<input id="roiLeft" type="number" value="1640" /></label>
+          <label>Top (Y)<input id="roiTop" type="number" value="800" /></label>
+          <label>Width<input id="roiWidth" type="number" value="280" /></label>
+          <label>Height<input id="roiHeight" type="number" value="280" /></label>
+        </div>
+        <button style="width:100%;margin-top:8px;" onclick="saveROI()">保存并立即生效</button>
+      </div>
+    </div>
+
+    <!-- Center Column: Gank Risk + Wave Management + Enemy Tracking Table -->
+    <div>
+      <div class="card">
+        <h2>
+          <span>被 Gank 风险评估</span>
+          <span id="primaryThreat" style="color:var(--orange);font-size:12px;">--</span>
+        </h2>
+        <div class="gank-hero">
+          <div>
+            <div class="gank-score" id="gankProb">--%</div>
+          </div>
+          <div style="text-align:right;">
+            <span id="gankLevel" class="level-badge lv-LOW">LOW</span>
+            <div style="font-size:12px;color:var(--muted);margin-top:6px;" id="vitalsLine">血量 --% | 蓝量 --% | 金币 --</div>
+          </div>
+        </div>
+        <div class="lean-box">
+          <span style="font-size:13px;color:var(--muted);">推荐站位偏移</span>
+          <span class="lean-value" id="leanLabel">--</span>
+        </div>
+        <div class="callout-box" id="gankCallout">等待数据...</div>
+        <ul class="reason-list" id="gankFactors"></ul>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>每波兵线推 / 控决策</span>
+          <span id="waveTimer" style="color:var(--gold);font-size:12px;">--</span>
+        </h2>
+        <div class="meta-chips" id="waveChips"></div>
+        <div class="wave-action-title" id="waveAction">--</div>
+        <div class="callout-box" id="waveCallout" style="border-left-color:var(--gold);">等待兵线信号...</div>
+        <ul class="reason-list" id="waveReasons"></ul>
+      </div>
+
+      <div class="card">
+        <h2><span>敌方英雄迷雾追踪表</span></h2>
+        <table class="track-table">
+          <thead>
+            <tr><th>英雄</th><th>位置</th><th>状态</th><th>区域</th></tr>
+          </thead>
+          <tbody id="enemyTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Right Column: Roam Opportunities + Voice Alert Log -->
+    <div>
+      <div class="card">
+        <h2><span>抓边线（Roam）机会评分</span></h2>
+        <div class="roam-grid">
+          <div class="roam-box" id="roamTopBox">
+            <div style="display:flex;justify-content:space-between;font-size:13px;">
+              <strong>抓上路 TOP</strong>
+              <span id="roamTopBadge">--</span>
+            </div>
+            <div class="roam-score" id="roamTopScore">--</div>
+            <ul class="reason-list" id="roamTopReasons"></ul>
+          </div>
+          <div class="roam-box" id="roamBotBox">
+            <div style="display:flex;justify-content:space-between;font-size:13px;">
+              <strong>抓下路 BOT</strong>
+              <span id="roamBotBadge">--</span>
+            </div>
+            <div class="roam-score" id="roamBotScore">--</div>
+            <ul class="reason-list" id="roamBotReasons"></ul>
+          </div>
+        </div>
+        <div class="callout-box" id="roamCallout" style="margin-top:10px;border-left-color:var(--green);">暂未出现高价值抓边窗口</div>
+      </div>
+
+      <div class="card">
+        <h2><span>决策与语音播报日志</span></h2>
+        <div class="alerts-log" id="alertsLog">
+          <div class="alert-item">等待首条决策提示...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Update Center Modal -->
+  <div class="modal-backdrop" id="updateModal">
+    <div class="modal-card">
+      <h3>
+        <span>软件在线热更新</span>
+        <button onclick="closeUpdateModal()" style="padding:3px 9px;">关闭</button>
+      </h3>
+      <div style="font-size:13px;color:var(--muted);" id="updVerSummary">当前版本：--</div>
+      <div class="modal-note" id="updStatusBox">点击“立即检查”从 GitHub Releases（含国内加速镜像）获取最新版本。</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <button onclick="runCheckUpdate()">立即检查</button>
+        <button id="btnApplyUpdate" class="update-ready" style="display:none;" onclick="runApplyUpdate()">立即一键更新并重启</button>
+      </div>
+      <details style="font-size:12px;color:var(--muted);border-top:1px solid var(--border);padding-top:10px;">
+        <summary style="cursor:pointer;margin-bottom:8px;">更新源设置（GitHub 仓库 / 自定义镜像地址）</summary>
+        <label style="display:block;margin-bottom:8px;">
+          GitHub 仓库（格式：用户名/仓库名，如 ChaosHalo/lol-mid-coach）
+          <input id="inpGithubRepo" class="modal-input" placeholder="Owner/lol-mid-coach" />
+        </label>
+        <label style="display:block;margin-bottom:8px;">
+          自定义 manifest.json 地址（留空则自动使用上方 GitHub Releases）
+          <input id="inpManifestUrl" class="modal-input" placeholder="https://..." />
+        </label>
+        <button onclick="saveUpdateSource()">保存更新源</button>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    let voiceEnabled = true;
+    let browserSpeech = false;
+    let lastSpokenLogKey = "";
+    let roiInitialized = false;
+    let loadedAppVersion = "";
+    let waitingForUpdateReload = false;
+    const bgImg = new Image();
+
+    function fmtTime(sec) {
+      const s = Math.max(0, Math.floor(sec || 0));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+    }
+
+    async function switchMode(mode) {
+      await fetch('/api/mode', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({mode})
+      });
+    }
+
+    async function switchDemoChamp(champ_id) {
+      await fetch('/api/demo_champ', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({champ_id})
+      });
+    }
+
+    async function openUpdateModal() {
+      document.getElementById('updateModal').classList.add('open');
+      try {
+        const res = await fetch('/api/update/status');
+        const data = await res.json();
+        const cur = data.current || {};
+        document.getElementById('updVerSummary').textContent =
+          `当前版本：v${cur.version || '0.1.0'}（${cur.portable_mode ? '免安装便携版 · 支持自动重启' : '开发源码版'}）`;
+        document.getElementById('inpGithubRepo').value = data.github_repo || '';
+        document.getElementById('inpManifestUrl').value = data.manifest_url || '';
+        if (data.last_check) {
+          renderUpdateCheckResult(data.last_check);
+        } else {
+          await runCheckUpdate();
+        }
+      } catch (e) {
+        document.getElementById('updStatusBox').textContent = '获取版本状态失败：' + e;
+      }
+    }
+
+    function closeUpdateModal() {
+      document.getElementById('updateModal').classList.remove('open');
+    }
+
+    function renderUpdateCheckResult(res) {
+      const box = document.getElementById('updStatusBox');
+      const applyBtn = document.getElementById('btnApplyUpdate');
+      applyBtn.style.display = 'none';
+      if (!res.ok) {
+        box.textContent = res.error || '检查更新失败';
+        return;
+      }
+      if (!res.update_available) {
+        box.textContent = `当前已是最新版本 v${res.current_version}，无需更新。`;
+        return;
+      }
+      const kb = res.zip_size ? `（增量包仅 ${Math.max(1, Math.round(res.zip_size / 1024))} KB）` : '';
+      if (res.requires_full_reinstall) {
+        box.textContent = `发现大版本 v${res.latest_version}（升级了底层运行库，需下载新版完整便携包）\n\n更新内容：\n${res.changelog || '优化核心体验'}\n\n下载地址：${res.full_bundle_url || '请前往 GitHub Releases 下载'}`;
+        return;
+      }
+      box.textContent = `发现新版本 v${res.latest_version}${kb}\n更新内容：\n${res.changelog || '修复问题与优化中单策略'}`;
+      applyBtn.style.display = 'inline-block';
+      applyBtn.disabled = false;
+      applyBtn.textContent = `一键更新到 v${res.latest_version} 并重启`;
+    }
+
+    async function runCheckUpdate() {
+      document.getElementById('updStatusBox').textContent = '正在检查更新（自动尝试直连与国内镜像）...';
+      document.getElementById('btnApplyUpdate').style.display = 'none';
+      try {
+        const res = await fetch('/api/update/check', { method: 'POST' });
+        const data = await res.json();
+        renderUpdateCheckResult(data);
+      } catch (e) {
+        document.getElementById('updStatusBox').textContent = '检查更新请求异常：' + e;
+      }
+    }
+
+    async function saveUpdateSource() {
+      const github_repo = document.getElementById('inpGithubRepo').value.trim();
+      const manifest_url = document.getElementById('inpManifestUrl').value.trim();
+      await fetch('/api/update/config', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ github_repo, manifest_url })
+      });
+      await runCheckUpdate();
+    }
+
+    async function runApplyUpdate() {
+      const btn = document.getElementById('btnApplyUpdate');
+      const box = document.getElementById('updStatusBox');
+      btn.disabled = true;
+      btn.textContent = '正在下载并校验 SHA-256...';
+      box.textContent = '正在下载增量更新包并校验 SHA-256，完成后将自动重启服务...';
+      try {
+        const res = await fetch('/api/update/apply', { method: 'POST' });
+        const data = await res.json();
+        if (!data.ok) {
+          box.textContent = '更新失败：' + (data.error || '未知错误');
+          btn.disabled = false;
+          btn.textContent = '重试更新';
+          return;
+        }
+        box.textContent = data.message || '更新完成，正在重启并刷新页面...';
+        waitingForUpdateReload = true;
+      } catch (e) {
+        box.textContent = '更新请求失败：' + e;
+        btn.disabled = false;
+      }
+    }
+
+    async function toggleVoice() {
+      voiceEnabled = !voiceEnabled;
+      const res = await fetch('/api/voice/toggle', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({enabled: voiceEnabled})
+      });
+      const data = await res.json();
+      voiceEnabled = !!data.voice_enabled;
+      updateVoiceBtn();
+    }
+
+    function toggleBrowserSpeech() {
+      browserSpeech = !browserSpeech;
+      document.getElementById('btnWebSpeech').textContent = `网页语音：${browserSpeech ? '开' : '关'}`;
+      document.getElementById('btnWebSpeech').classList.toggle('active', browserSpeech);
+    }
+
+    async function testVoice() {
+      const btn = document.getElementById('btnTestVoice');
+      btn.textContent = '播报中...';
+      try {
+        await fetch('/api/voice/test', { method: 'POST' });
+      } finally {
+        setTimeout(() => { btn.textContent = '测试语音'; }, 1200);
+      }
+      if (browserSpeech && 'speechSynthesis' in window) {
+        const u = new SpeechSynthesisUtterance("中单助手网页语音测试正常");
+        u.lang = "zh-CN";
+        window.speechSynthesis.speak(u);
+      }
+    }
+
+    function updateVoiceBtn() {
+      const btn = document.getElementById('btnVoice');
+      btn.textContent = `本地语音：${voiceEnabled ? '开' : '关'}`;
+      btn.classList.toggle('active', voiceEnabled);
+    }
+
+    function applyPreset(l, t, w, h) {
+      document.getElementById('roiLeft').value = l;
+      document.getElementById('roiTop').value = t;
+      document.getElementById('roiWidth').value = w;
+      document.getElementById('roiHeight').value = h;
+      saveROI();
+    }
+
+    async function saveROI() {
+      const body = {
+        left: parseInt(document.getElementById('roiLeft').value, 10) || 0,
+        top: parseInt(document.getElementById('roiTop').value, 10) || 0,
+        width: parseInt(document.getElementById('roiWidth').value, 10) || 280,
+        height: parseInt(document.getElementById('roiHeight').value, 10) || 280
+      };
+      await fetch('/api/roi', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+    }
+
+    function drawMinimap(snap) {
+      const canvas = document.getElementById('minimapCanvas');
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width, H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+
+      const renderOverlays = () => {
+        if (!snap || snap.waiting_for_game) return;
+        const gs = snap.game_state;
+        const mm = snap.minimap;
+        const gank = snap.gank;
+
+        // Draw lean-side guidance arrow near Mid (0.5, 0.5)
+        if (gank && gank.lean_side && gank.lean_side !== 'CENTER') {
+          ctx.save();
+          ctx.strokeStyle = '#38bdf8';
+          ctx.fillStyle = '#38bdf8';
+          ctx.lineWidth = 3;
+          const sx = W * 0.50, sy = H * 0.50;
+          const ex = gank.lean_side === 'TOP' ? W * 0.39 : W * 0.61;
+          const ey = gank.lean_side === 'TOP' ? H * 0.39 : H * 0.61;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(ex, ey, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Draw tracked champions & fog reachable rings
+        const champs = Object.values(mm.champions || {});
+        for (const tr of champs) {
+          const isEnemy = tr.team !== gs.ally_team;
+          if (tr.is_dead) continue;
+          if (tr.visible && tr.x !== null && tr.y !== null) {
+            const cx = tr.x * W, cy = tr.y * H;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 11, 0, Math.PI * 2);
+            ctx.strokeStyle = isEnemy ? '#ef4444' : '#38bdf8';
+            ctx.lineWidth = 2.5;
+            ctx.stroke();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 10px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(tr.zh_name.slice(0, 2), cx, cy - 13);
+          } else if (isEnemy && tr.last_seen_x !== null && tr.last_seen_y !== null) {
+            const cx = tr.last_seen_x * W, cy = tr.last_seen_y * H;
+            const miss = Math.max(0, gs.game_time - (tr.last_seen_time || gs.game_time));
+            const reachR = Math.min(W * 0.42, Math.max(12, miss * 0.028 * W));
+            if (tr.role === 'JUNGLE' || tr.role === 'UTILITY') {
+              ctx.beginPath();
+              ctx.setLineDash([4, 4]);
+              ctx.arc(cx, cy, reachR, 0, Math.PI * 2);
+              ctx.strokeStyle = 'rgba(249,115,22,0.55)';
+              ctx.lineWidth = 1.5;
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+            ctx.beginPath();
+            ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(249,115,22,0.85)';
+            ctx.fill();
+            ctx.fillStyle = '#fed7aa';
+            ctx.font = 'bold 10px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${tr.zh_name.slice(0,2)}? ${Math.floor(miss)}s`, cx, cy - 9);
+          }
+        }
+      };
+
+      if (snap && snap.minimap_jpeg_b64) {
+        bgImg.onload = () => {
+          ctx.drawImage(bgImg, 0, 0, W, H);
+          renderOverlays();
+        };
+        bgImg.src = `data:image/jpeg;base64,${snap.minimap_jpeg_b64}`;
+      } else {
+        ctx.fillStyle = '#0c1322';
+        ctx.fillRect(0, 0, W, H);
+        renderOverlays();
+      }
+    }
+
+    function setList(elId, items) {
+      const el = document.getElementById(elId);
+      el.innerHTML = (items || []).map(x => `<li>${x}</li>`).join('');
+    }
+
+    function renderState(payload) {
+      document.getElementById('statusText').textContent = payload.status || '';
+      if (payload.version) {
+        document.getElementById('versionBadge').textContent = `v${payload.version}`;
+        if (!loadedAppVersion) {
+          loadedAppVersion = payload.version;
+        } else if (payload.version !== loadedAppVersion || waitingForUpdateReload) {
+          location.reload();
+          return;
+        }
+      }
+      const updBtn = document.getElementById('btnUpdate');
+      if (payload.update_available && payload.latest_version) {
+        updBtn.textContent = `发现新版 v${payload.latest_version}`;
+        updBtn.classList.add('update-ready');
+      } else {
+        updBtn.textContent = '检查更新';
+        updBtn.classList.remove('update-ready');
+      }
+      document.getElementById('modeBadge').textContent = (payload.mode || 'demo').toUpperCase();
+      document.getElementById('btnDemo').classList.toggle('active', payload.mode === 'demo');
+      document.getElementById('btnLive').classList.toggle('active', payload.mode === 'live');
+      const switcher = document.getElementById('champSwitcher');
+      switcher.style.display = payload.mode === 'demo' ? 'inline-flex' : 'none';
+      for (const cid of ['Kled', 'Galio', 'Pantheon']) {
+        const el = document.getElementById(`btnChamp${cid}`);
+        if (el) el.classList.toggle('active', payload.demo_champion === cid);
+      }
+      voiceEnabled = !!payload.voice_enabled;
+      updateVoiceBtn();
+
+      if (!roiInitialized && payload.roi) {
+        document.getElementById('roiLeft').value = payload.roi.left;
+        document.getElementById('roiTop').value = payload.roi.top;
+        document.getElementById('roiWidth').value = payload.roi.width;
+        document.getElementById('roiHeight').value = payload.roi.height;
+        roiInitialized = true;
+      }
+
+      const snap = payload.snapshot;
+      drawMinimap(snap);
+      if (!snap || snap.waiting_for_game) return;
+
+      const gs = snap.game_state;
+      const mm = snap.minimap;
+      const wc = snap.wave_clock;
+      const gank = snap.gank;
+      const wave = snap.wave;
+
+      document.getElementById('clockBadge').textContent = fmtTime(gs.game_time);
+      const activeP = (gs.players || []).find(p => p.is_active_player) || {};
+      document.getElementById('perfText').textContent =
+        `CV 耗时: ${mm.frame_ms} ms | 我方中单: ${activeP.zh_name || '--'} Lv.${activeP.level || 1} (${gs.ally_team === 'ORDER' ? '蓝色方' : '红色方'})`;
+      document.getElementById('detCount').textContent = `敌${mm.detected_enemies} / 友${mm.detected_allies}`;
+
+      // Three-lane wave bars
+      for (const [key, barId, txtId] of [['top','barTop','txtTop'], ['mid','barMid','txtMid'], ['bot','barBot','txtBot']]) {
+        const pct = Math.round((mm.waves[key] || 0.5) * 100);
+        document.getElementById(barId).style.width = `${pct}%`;
+        document.getElementById(txtId).textContent = `${pct}%`;
+      }
+
+      // Gank assessment
+      const probEl = document.getElementById('gankProb');
+      probEl.textContent = `${Math.round(gank.probability)}%`;
+      const colorMap = { LOW: 'var(--green)', MEDIUM: 'var(--yellow)', HIGH: 'var(--orange)', CRITICAL: 'var(--red)' };
+      probEl.style.color = colorMap[gank.level] || 'var(--text)';
+      const lvEl = document.getElementById('gankLevel');
+      lvEl.textContent = gank.level;
+      lvEl.className = `level-badge lv-${gank.level}`;
+      document.getElementById('primaryThreat').textContent = gank.primary_threat || '暂无高危目标';
+      document.getElementById('leanLabel').textContent = gank.lean_label;
+      document.getElementById('gankCallout').textContent = gank.callout;
+      setList('gankFactors', gank.factors);
+
+      const v = gs.active_vitals || {};
+      const hpPct = v.max_health ? Math.round((v.current_health / v.max_health) * 100) : 100;
+      const mpPct = v.resource_max ? Math.round((v.resource_value / v.resource_max) * 100) : 100;
+      const resLabel = (v.resource_type || '').toUpperCase() === 'COURAGE' ? '怒气' : '蓝量';
+      document.getElementById('vitalsLine').textContent =
+        `血量 ${hpPct}% | ${resLabel} ${mpPct}% | 金币 ${Math.round(v.current_gold || 0)}g`;
+
+      // Wave Decision
+      document.getElementById('waveTimer').textContent =
+        wc.seconds_to_mid_clash > 0 ? `下波交汇 ${wc.seconds_to_mid_clash}s` : '兵线交汇中';
+      const chips = [
+        `<span class="chip">第 ${wc.wave_number} 波</span>`,
+        wc.is_cannon_wave ? `<span class="chip cannon">炮车波</span>` : `<span class="chip">普通波</span>`,
+      ];
+      if (wc.next_wave_is_cannon && !wc.is_cannon_wave) chips.push(`<span class="chip cannon">下波炮车</span>`);
+      if (wc.upcoming_objective) {
+        chips.push(`<span class="chip obj">${wc.upcoming_objective} ${Math.max(0, Math.round(wc.seconds_to_objective))}s</span>`);
+      }
+      document.getElementById('waveChips').innerHTML = chips.join('');
+      document.getElementById('waveAction').textContent = wave.label;
+      document.getElementById('waveCallout').textContent = wave.callout;
+      setList('waveReasons', wave.reasons);
+
+      // Roam Opportunities
+      for (const [opp, boxId, scoreId, badgeId, listId] of [
+        [snap.roam_top, 'roamTopBox', 'roamTopScore', 'roamTopBadge', 'roamTopReasons'],
+        [snap.roam_bot, 'roamBotBox', 'roamBotScore', 'roamBotBadge', 'roamBotReasons'],
+      ]) {
+        document.getElementById(boxId).classList.toggle('recommended', !!opp.recommended);
+        document.getElementById(scoreId).textContent = `${Math.round(opp.score)}`;
+        document.getElementById(scoreId).style.color = opp.recommended ? 'var(--green)' : 'var(--text)';
+        document.getElementById(badgeId).textContent = opp.recommended ? '推荐抓!' : (opp.enemy_overextended ? '压深' : '常规');
+        setList(listId, opp.reasons);
+      }
+      document.getElementById('roamCallout').textContent =
+        (snap.best_roam && snap.best_roam.callout) ? snap.best_roam.callout : '暂未出现高价值抓边窗口，专注中路线权';
+
+      // Enemy Tracking Table
+      const roleOrder = { TOP: 1, JUNGLE: 2, MIDDLE: 3, BOTTOM: 4, UTILITY: 5 };
+      const enemies = Object.values(mm.champions || {})
+        .filter(c => c.team !== gs.ally_team)
+        .sort((a, b) => (roleOrder[a.role] || 9) - (roleOrder[b.role] || 9));
+      const roleZh = { TOP: '上单', JUNGLE: '打野', MIDDLE: '中单', BOTTOM: '下路', UTILITY: '辅助' };
+      document.getElementById('enemyTableBody').innerHTML = enemies.map(c => {
+        let st = '<span class="dot-vis">● 可见</span>';
+        if (c.is_dead) {
+          st = '<span class="dot-dead">✕ 阵亡</span>';
+        } else if (!c.visible) {
+          const miss = c.last_seen_time ? Math.max(0, Math.floor(gs.game_time - c.last_seen_time)) : null;
+          st = `<span class="dot-fog">◌ 迷雾 ${miss !== null ? miss + 's' : '--'}</span>`;
+        }
+        return `<tr><td><strong>${c.zh_name}</strong></td><td>${roleZh[c.role] || c.role}</td><td>${st}</td><td>${c.zone}</td></tr>`;
+      }).join('');
+
+      // Alerts Log & optional browser SpeechSynthesis
+      const logs = snap.alerts_log || [];
+      if (logs.length > 0) {
+        document.getElementById('alertsLog').innerHTML = logs.map(a =>
+          `<div class="alert-item"><span class="alert-time">[${fmtTime(a.game_time)}]</span>${a.text}</div>`
+        ).join('');
+        const latestKey = `${logs[0].game_time}_${logs[0].text}`;
+        if (browserSpeech && latestKey !== lastSpokenLogKey && 'speechSynthesis' in window) {
+          lastSpokenLogKey = latestKey;
+          const u = new SpeechSynthesisUtterance(logs[0].text);
+          u.lang = "zh-CN";
+          u.rate = 1.15;
+          window.speechSynthesis.speak(u);
+        }
+      }
+    }
+
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onmessage = (ev) => {
+        try { renderState(JSON.parse(ev.data)); } catch (e) {}
+      };
+      ws.onclose = () => {
+        document.getElementById('statusText').textContent = '连接断开，正在重连...';
+        setTimeout(connectWS, 1500);
+      };
+    }
+    connectWS();
+  </script>
+</body>
+</html>

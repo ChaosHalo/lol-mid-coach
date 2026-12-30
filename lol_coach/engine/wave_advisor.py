@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import math
+from typing import List, Optional
+
+from lol_coach.data.champions import get_champion_profile
+from lol_coach.models import (
+    GankAssessment,
+    GameState,
+    MinimapSnapshot,
+    RoamOpportunity,
+    WaveClockState,
+    WaveDecision,
+)
+
+
+def evaluate_wave_decision(
+    game_state: GameState,
+    minimap: MinimapSnapshot,
+    wave_clock: WaveClockState,
+    gank: GankAssessment,
+    best_roam: Optional[RoamOpportunity],
+) -> WaveDecision:
+    """Decide per-wave Mid-lane wave management: HARD_PUSH / SLOW_PUSH / FREEZE_HOLD / CRASH_RECALL / CRASH_ROAM / PLAY_SAFE."""
+    t = game_state.game_time
+    vitals = game_state.active_vitals
+    ally_mid = game_state.active_player()
+    enemy_mid = game_state.get_by_role("CHAOS" if game_state.ally_team == "ORDER" else "ORDER", "MIDDLE")
+
+    ally_prof = get_champion_profile(ally_mid.champ_id, "MIDDLE") if ally_mid else get_champion_profile("Ahri", "MIDDLE")
+    enemy_prof = get_champion_profile(enemy_mid.champ_id, "MIDDLE") if enemy_mid else get_champion_profile("Orianna", "MIDDLE")
+
+    w_num = wave_clock.wave_number
+    is_cannon = wave_clock.is_cannon_wave
+    reasons: List[str] = []
+
+    # 0) Pre-minions
+    if wave_clock.phase == "PRE_MINIONS":
+        return WaveDecision(
+            action="PLAY_SAFE",
+            label="站河道视野位防入侵",
+            urgency="LOW",
+            wave_number=0,
+            is_cannon_wave=False,
+            reasons=["兵线尚未交汇，帮打野看河道入口或F6眼位"],
+            callout="兵线未到，先站河道防入侵",
+        )
+
+    # 1) Critical Gank Danger -> Do not overextend to push!
+    if gank.level == "CRITICAL":
+        reasons.append(f"被Gank概率高达{int(gank.probability)}%，强推极易阵亡")
+        reasons.append(f"建议{gank.lean_label}，用技能安全补刀/修兵线")
+        return WaveDecision(
+            action="PLAY_SAFE",
+            label="防抓控线 / 塔前修兵",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"第{w_num}波别强推，防抓为主，{gank.lean_label}",
+        )
+
+    # 2) Crash & Recall window (low HP/Mana or high unspent gold, especially on Cannon wave!)
+    uses_mana = vitals.resource_type.upper() == "MANA"
+    low_hp = vitals.hp_ratio < 0.45
+    low_mana = uses_mana and vitals.resource_ratio < 0.27
+    high_gold = vitals.current_gold >= (1200.0 if t < 600.0 else 1550.0)
+    if (low_hp or low_mana or (high_gold and (is_cannon or wave_clock.next_wave_is_cannon))) and t >= 180.0:
+        if low_hp:
+            reasons.append(f"当前血量偏低（{int(vitals.hp_ratio * 100)}%），状态不佳")
+        if low_mana:
+            reasons.append(f"当前蓝量不足（{int(vitals.resource_ratio * 100)}%），继续对线易被压")
+        if high_gold:
+            reasons.append(f"身上已有{int(vitals.current_gold)}金币未转化战力")
+        if is_cannon:
+            reasons.append("当前是炮车波，推线进塔回城亏兵最少")
+            callout = f"炮车波快推完直接回城补装，身上有{int(vitals.current_gold)}块"
+        else:
+            reasons.append("找机会把这波线推进塔后回城补状态")
+            callout = "推完这波线准备回城补状态和装备"
+        return WaveDecision(
+            action="CRASH_RECALL",
+            label="推线回城补装",
+            urgency="HIGH" if (low_hp or is_cannon) else "MEDIUM",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=callout,
+        )
+
+    # 3) Upcoming Objective (Scuttle / Drake / Voidgrubs / Herald within 42s) -> Push for Mid Prio!
+    if (
+        wave_clock.upcoming_objective is not None
+        and wave_clock.seconds_to_objective is not None
+        and -8.0 <= wave_clock.seconds_to_objective <= 42.0
+        and gank.probability < 68.0
+    ):
+        obj = wave_clock.upcoming_objective
+        sec = max(0, int(wave_clock.seconds_to_objective))
+        reasons.append(f"{obj}将在约{sec}秒后刷新/开打，中路线权最关键")
+        if is_cannon:
+            reasons.append("本波为炮车波，推进去能争取更长河道支援时间")
+        return WaveDecision(
+            action="HARD_PUSH",
+            label=f"强推抢{obj}线权",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"{obj}快刷了，这波立刻快推抢中路线权",
+        )
+
+    # 4) High-value Side-Lane Roam window -> Crash & Roam!
+    if best_roam is not None and best_roam.recommended and gank.probability < 65.0:
+        reasons.append(f"抓{best_roam.lane_zh}评分高达{int(best_roam.score)}分")
+        reasons.extend(best_roam.reasons[:2])
+        return WaveDecision(
+            action="CRASH_ROAM",
+            label=f"快推游走抓{best_roam.lane_zh}",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=best_roam.callout or f"快推完这波线去抓{best_roam.lane_zh}",
+        )
+
+    # 5) Enemy Mid is dead -> Hard Push for plate / reset / deep vision
+    if enemy_mid and enemy_mid.is_dead:
+        reasons.append(f"敌方中单{enemy_mid.zh_name}阵亡，立刻推线进塔让对手亏兵")
+        reasons.append("推进后视血量蓝量选择吃镀层、做深眼或回城")
+        return WaveDecision(
+            action="HARD_PUSH",
+            label="强推进塔吃镀层/回城",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout="对面中单阵亡，快推线进塔让对手亏兵",
+        )
+
+    # 6) Elevated Gank Risk -> Freeze / Hold near our side of river!
+    if gank.level == "HIGH":
+        reasons.append(f"被Gank概率{int(gank.probability)}%，把兵线控在河道己方一侧")
+        reasons.append(f"保持{gank.lean_label}，不要交关键位移技能推线")
+        return WaveDecision(
+            action="FREEZE_HOLD",
+            label="控线防 Gank",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"第{w_num}波建议控线防抓，{gank.lean_label}",
+        )
+
+    # 7) Early wave 1-2 Lv2 push vs Wave 3 cannon bounce
+    if w_num in (1, 2):
+        if ally_prof.waveclear >= enemy_prof.waveclear - 0.05:
+            reasons.append("前两波清线不劣，优先抢二级压制换血")
+            return WaveDecision(
+                action="HARD_PUSH",
+                label="抢线权争二级",
+                urgency="MEDIUM",
+                wave_number=w_num,
+                is_cannon_wave=is_cannon,
+                reasons=reasons,
+                callout=f"第{w_num}波主动推线抢二级线权",
+            )
+        reasons.append("对手前期清线更强，先修兵线稳健吃经验防二级被压")
+        return WaveDecision(
+            action="FREEZE_HOLD",
+            label="稳健修线等三级",
+            urgency="LOW",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout="前期对手推线快，先控好兵线稳健补刀",
+        )
+
+    # 7b) High skirmish-power Mid (Kled / Pantheon / Galio): push for river 2v2 when ally JG is nearby!
+    ally_jg = game_state.get_by_role(game_state.ally_team, "JUNGLE")
+    if ally_prof.skirmish_power >= 0.82 and ally_jg and not ally_jg.is_dead and gank.probability < 62.0:
+        jg_tr = minimap.champions.get(ally_jg.champ_id)
+        if jg_tr and jg_tr.visible and jg_tr.x is not None and jg_tr.y is not None:
+            dist_jg = math.hypot(jg_tr.x - 0.5, jg_tr.y - 0.5)
+            if dist_jg < 0.30 and jg_tr.zone in ("TOP_RIVER", "BOT_RIVER", "TOP_JG", "BOT_JG"):
+                side_zh = "上河道" if (jg_tr.x + jg_tr.y) < 1.0 else "下河道"
+                reasons.append(f"{ally_prof.zh_name}前期中野2v2极强，我方打野{ally_jg.zh_name}已在{side_zh}")
+                reasons.append("立刻抢推中线拿先手，随时支援野区小规模团战")
+                return WaveDecision(
+                    action="HARD_PUSH",
+                    label=f"抢推线联动{side_zh}2v2",
+                    urgency="HIGH",
+                    wave_number=w_num,
+                    is_cannon_wave=is_cannon,
+                    reasons=reasons,
+                    callout=f"{ally_prof.zh_name}立刻抢推中线，靠向{side_zh}配合{ally_jg.zh_name}打架",
+                )
+
+    # 7c) Semi-global Lv6 Mid (Pantheon / Kled / Galio): default to pushing & hovering river for ult tempo!
+    if ally_mid and ally_mid.level >= 6 and ally_prof.semi_global_ult and gank.level in ("LOW", "MEDIUM"):
+        verb = ally_prof.ult_verb or "半图大招支援"
+        reasons.append(f"{ally_prof.zh_name}已到6级，核心节奏是推完线消失进河道找{verb}机会")
+        reasons.append("不要在中路纯发育对刷，利用线权把压力辐射到边路")
+        return WaveDecision(
+            action="HARD_PUSH",
+            label=f"推线进河道找{verb}节奏",
+            urgency="MEDIUM",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"{ally_prof.zh_name}快推完第{w_num}波线进河道，随时准备{verb}边路",
+        )
+
+    # 8) Safe state: choose between SLOW_PUSH (build bounce/roam window) vs HARD_PUSH
+    if is_cannon:
+        reasons.append("当前为炮车波且风险可控，可快推线进塔做河道眼或找游走窗口")
+        return WaveDecision(
+            action="HARD_PUSH",
+            label="炮车波推线做视野/游走",
+            urgency="MEDIUM",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"第{w_num}波炮车线，可以推完去做河道眼或游走",
+        )
+
+    if minimap.waves.mid <= 0.45 and gank.level == "LOW":
+        reasons.append("当前中路安全且兵线靠己方，慢推囤两波线再推进塔")
+        reasons.append("推进后可获得完整河道视野或游走节奏")
+        return WaveDecision(
+            action="SLOW_PUSH",
+            label="慢推囤线建立节奏",
+            urgency="LOW",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"第{w_num}波安全，慢推囤线准备下波进塔",
+        )
+
+    reasons.append("局势平稳，根据对手换血意图保持河道中线附近控线")
+    return WaveDecision(
+        action="FREEZE_HOLD",
+        label="中线稳健控线换血",
+        urgency="LOW",
+        wave_number=w_num,
+        is_cannon_wave=is_cannon,
+        reasons=reasons,
+        callout=f"第{w_num}波稳健控线补刀，留意小地图打野动向",
+    )

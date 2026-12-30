@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import math
+from typing import List, Optional, Tuple
+
+from lol_coach.data.champions import get_champion_profile
+from lol_coach.models import (
+    GankAssessment,
+    GameState,
+    MinimapSnapshot,
+    PlayerInfo,
+    TrackedChampion,
+)
+
+MID_CENTER = (0.5, 0.5)
+# Approximate champion traversal speed in normalized minimap units per second (~35s full map width).
+MAP_SPEED_PER_SEC = 0.028
+
+
+def _mid_push_depth(
+    ally_mid_track: Optional[TrackedChampion],
+    minimap: MinimapSnapshot,
+    ally_team: str,
+) -> float:
+    """Estimate how far forward our Mid laner is positioned: 0.0=our base, 0.5=mid center, 1.0=enemy base."""
+    if ally_mid_track and ally_mid_track.visible and ally_mid_track.x is not None and ally_mid_track.y is not None:
+        # Project onto ORDER->CHAOS mid diagonal
+        order_prog = ((ally_mid_track.x - 0.14) + (0.86 - ally_mid_track.y)) / (2.0 * 0.72)
+        order_prog = max(0.0, min(1.0, order_prog))
+        return order_prog if ally_team == "ORDER" else (1.0 - order_prog)
+    return minimap.waves.mid
+
+
+def _side_of_mid(x: float, y: float) -> str:
+    """Return 'TOP' if point is in upper-left half (top river/jg), 'BOT' if lower-right half."""
+    # Mid lane line is x + y = 1.0; top-left has x + y < 1.0, bottom-right has x + y > 1.0.
+    val = x + y
+    if val < 0.96:
+        return "TOP"
+    if val > 1.04:
+        return "BOT"
+    return "CENTER"
+
+
+def _evaluate_single_ganker(
+    player: Optional[PlayerInfo],
+    track: Optional[TrackedChampion],
+    game_time: float,
+    is_support: bool = False,
+) -> Tuple[float, str, Optional[str]]:
+    """Return (threat_0_to_1, side_of_threat, human_reason)."""
+    if player is None or player.is_dead:
+        return 0.0, "CENTER", None
+
+    prof = get_champion_profile(player.champ_id, role_hint=player.role)
+    role_zh = "辅助" if is_support else "打野"
+    name = f"{role_zh}{player.zh_name}"
+
+    # Base champion danger (scaled by Lv6 spike if applicable)
+    champ_factor = prof.gank_threat
+    if player.level >= 6 and prof.level6_spike >= 0.75:
+        champ_factor = min(1.0, champ_factor + 0.16 * prof.level6_spike)
+
+    if is_support:
+        # Supports mostly roam mid after Lv3 / 3:15 and strongly depend on roam_affinity
+        if game_time < 190.0:
+            return 0.0, "CENTER", None
+        champ_factor *= (0.45 + 0.55 * prof.roam_affinity)
+
+    if track is None:
+        # Never spotted yet
+        if not is_support and game_time >= prof.early_gank_time - 10.0:
+            return 0.42 * champ_factor, "CENTER", f"{name}全程未露头，已进入首轮Gank窗口"
+        return 0.0, "CENTER", None
+
+    # Case 1: Currently visible on minimap
+    if track.visible and track.x is not None and track.y is not None:
+        dist = math.hypot(track.x - MID_CENTER[0], track.y - MID_CENTER[1])
+        side = _side_of_mid(track.x, track.y)
+
+        # Check if moving toward Mid
+        to_mid_x = MID_CENTER[0] - track.x
+        to_mid_y = MID_CENTER[1] - track.y
+        heading_mid = (track.vx * to_mid_x + track.vy * to_mid_y) > 0.0008
+
+        if dist < 0.21:
+            return min(1.0, 0.92 * champ_factor + 0.15), side, f"{name}已在中路附近露头（{'上半区' if side == 'TOP' else '下半区'}）"
+        if dist < 0.31:
+            base = 0.62 if heading_mid else 0.42
+            return min(1.0, base * champ_factor + (0.10 if heading_mid else 0.0)), side, f"{name}靠近河道（{'上河道' if side == 'TOP' else '下河道'}）"
+        if dist > 0.42:
+            # Spotted far away (e.g. top lane / bot lane / far camp)
+            return 0.05, side, None
+        return 0.20 * champ_factor, side, None
+
+    # Case 2: In Fog of War (not visible, alive)
+    missing = track.missing_seconds(game_time)
+    if is_support and missing < 7.5:
+        return 0.0, "BOT", None
+    if not is_support and game_time < prof.early_gank_time - 15.0:
+        return 0.08 * champ_factor, "CENTER", None
+
+    if track.last_seen_x is not None and track.last_seen_y is not None:
+        dist_last = math.hypot(track.last_seen_x - MID_CENTER[0], track.last_seen_y - MID_CENTER[1])
+        side = _side_of_mid(track.last_seen_x, track.last_seen_y)
+        reach = missing * MAP_SPEED_PER_SEC
+        # Can they physically have arrived at Mid by now?
+        if reach + 0.09 < dist_last:
+            # Still en route, threat ramps as they approach
+            approach = max(0.0, (reach + 0.09) / max(dist_last, 0.15))
+            threat = 0.35 * approach * champ_factor
+            return threat, side, None
+
+        # Within reachable Gank window!
+        # Slightly decays after 40s missing (might have recalled/full cleared)
+        freshness = 1.0 if missing <= 26.0 else max(0.55, 1.0 - (missing - 26.0) * 0.015)
+        side_zh = "上半区" if side == "TOP" else ("下半区" if side == "BOT" else "河道")
+        threat = min(1.0, (0.72 * champ_factor + 0.12) * freshness)
+        reason = f"{name}在{side_zh}消失{int(missing)}秒，已具备抓中条件"
+        return threat, side, reason
+
+    # Alive, no last_seen recorded yet, past early gank window
+    if not is_support:
+        threat = 0.56 * champ_factor
+        return threat, "CENTER", f"{name}长时间未露头，注意防Gank"
+    return 0.0, "CENTER", None
+
+
+def evaluate_gank_risk(game_state: GameState, minimap: MinimapSnapshot) -> GankAssessment:
+    """Compute real-time Mid-lane gank probability (0..100%) and optimal lean side (TOP/BOT/CENTER)."""
+    t = game_state.game_time
+    ally_team = game_state.ally_team
+    enemy_team = "CHAOS" if ally_team == "ORDER" else "ORDER"
+
+    ally_mid = game_state.active_player()
+    ally_jg = game_state.get_by_role(ally_team, "JUNGLE")
+    enemy_jg = game_state.get_by_role(enemy_team, "JUNGLE")
+    enemy_mid = game_state.get_by_role(enemy_team, "MIDDLE")
+    enemy_sup = game_state.get_by_role(enemy_team, "UTILITY")
+
+    ally_mid_track = minimap.champions.get(ally_mid.champ_id) if ally_mid else None
+    ally_jg_track = minimap.champions.get(ally_jg.champ_id) if ally_jg else None
+    enemy_jg_track = minimap.champions.get(enemy_jg.champ_id) if enemy_jg else None
+    enemy_sup_track = minimap.champions.get(enemy_sup.champ_id) if enemy_sup else None
+
+    factors: List[str] = []
+
+    # 1) Evaluate primary gankers (Enemy JG + Enemy Support roam)
+    jg_threat, jg_side, jg_reason = _evaluate_single_ganker(enemy_jg, enemy_jg_track, t, is_support=False)
+    sup_threat, sup_side, sup_reason = _evaluate_single_ganker(enemy_sup, enemy_sup_track, t, is_support=True)
+
+    if jg_reason:
+        factors.append(jg_reason)
+    if sup_reason:
+        factors.append(sup_reason)
+
+    # Combine independent threats: P(jg or sup) = 1 - (1 - p1)(1 - p2)
+    combined_ganker = 1.0 - (1.0 - jg_threat) * (1.0 - 0.80 * sup_threat)
+
+    # 2) Composition synergy (Enemy Mid CC setup vs Ally Mid mobility & Flash)
+    ally_mid_prof = get_champion_profile(ally_mid.champ_id, "MIDDLE") if ally_mid else get_champion_profile("Ahri", "MIDDLE")
+    enemy_mid_prof = get_champion_profile(enemy_mid.champ_id, "MIDDLE") if enemy_mid else get_champion_profile("Orianna", "MIDDLE")
+
+    comp_modifier = 1.0
+    if enemy_mid and not enemy_mid.is_dead:
+        if enemy_mid_prof.cc_setup >= 0.75:
+            comp_modifier += 0.12
+            factors.append(f"敌方中单{enemy_mid.zh_name}配合留人能力强")
+    elif enemy_mid and enemy_mid.is_dead:
+        comp_modifier -= 0.25
+        factors.append("敌方中单已阵亡，被抓威胁显著降低")
+
+    if ally_mid_prof.mobility <= 0.35:
+        comp_modifier += 0.12
+        factors.append(f"己方{ally_mid_prof.zh_name}缺少位移，过中线风险偏高")
+    elif ally_mid_prof.mobility >= 0.80:
+        comp_modifier -= 0.08
+
+    if ally_mid_prof.anti_gank_turn >= 0.78 and game_state.active_vitals.hp_ratio >= 0.55:
+        comp_modifier -= 0.07
+        if ally_mid_prof.champ_id == "Pantheon":
+            factors.append("潘森有E防爆发且反打能力强，但被控到仍易阵亡")
+        elif ally_mid_prof.champ_id == "Kled":
+            factors.append("克烈前期2v2反打强，留意上马怒气与打野位置")
+        elif ally_mid_prof.champ_id == "Galio":
+            factors.append("加里奥W减伤+E撤退较稳，但被绕后仍需谨慎")
+
+    if ally_mid and not ally_mid.has_flash:
+        comp_modifier += 0.14
+        factors.append("缺少闪现，防Gank优先级拉高")
+
+    # 3) Mid lane overextension factor
+    mid_depth = _mid_push_depth(ally_mid_track, minimap, ally_team)
+    if mid_depth >= 0.62:
+        pos_mult = 1.24
+        factors.append("当前站位/兵线压过中线较深")
+    elif mid_depth >= 0.52:
+        pos_mult = 1.08
+    elif mid_depth <= 0.38:
+        pos_mult = 0.62
+    else:
+        pos_mult = 0.92
+
+    # 4) Early clear timing spike (2:45 - 3:45) & Lv6 spike
+    timing_bonus = 0.0
+    if enemy_jg and not enemy_jg.is_dead:
+        jg_prof = get_champion_profile(enemy_jg.champ_id, "JUNGLE")
+        if jg_prof.early_gank_time - 5.0 <= t <= 225.0 and combined_ganker > 0.25:
+            timing_bonus += 0.08
+            factors.append("处于打野首轮刷野结束高发抓中窗口")
+        if enemy_jg.level >= 6 and jg_prof.level6_spike >= 0.85 and combined_ganker > 0.30:
+            timing_bonus += 0.08
+            factors.append(f"敌方打野{enemy_jg.zh_name}已到6级，大招强抓威胁大")
+
+    # 5) Ally Jungler countergank cover
+    ally_jg_side = "CENTER"
+    cover_reduction = 0.0
+    if ally_jg and not ally_jg.is_dead and ally_jg_track and ally_jg_track.visible:
+        if ally_jg_track.x is not None and ally_jg_track.y is not None:
+            ally_dist = math.hypot(ally_jg_track.x - MID_CENTER[0], ally_jg_track.y - MID_CENTER[1])
+            ally_jg_side = _side_of_mid(ally_jg_track.x, ally_jg_track.y)
+            if ally_dist < 0.28:
+                cover_reduction = 0.16
+                side_zh = "上半区" if ally_jg_side == "TOP" else "下半区"
+                factors.append(f"我方打野{ally_jg.zh_name}在{side_zh}附近可反蹲")
+
+    # Final probability in [0, 99]
+    raw_prob = (combined_ganker * comp_modifier * pos_mult) + timing_bonus - cover_reduction
+    # Pre-minions guard
+    if t < 110.0:
+        raw_prob *= 0.25
+    prob_pct = round(max(2.0, min(98.0, raw_prob * 100.0)), 1)
+
+    if prob_pct >= 75.0:
+        level = "CRITICAL"
+    elif prob_pct >= 55.0:
+        level = "HIGH"
+    elif prob_pct >= 32.0:
+        level = "MEDIUM"
+    else:
+        level = "LOW"
+
+    # Compute side-specific danger for Lean-Side coaching!
+    danger_top = 0.0
+    danger_bot = 0.0
+    if jg_side == "TOP":
+        danger_top += jg_threat
+    elif jg_side == "BOT":
+        danger_bot += jg_threat
+    else:
+        danger_top += 0.5 * jg_threat
+        danger_bot += 0.5 * jg_threat
+
+    if sup_side == "TOP":
+        danger_top += 0.8 * sup_threat
+    elif sup_side == "BOT":
+        danger_bot += 0.8 * sup_threat
+
+    # Bias leaning toward ally jungler if nearby
+    top_lean_score = danger_bot - danger_top + (0.20 if ally_jg_side == "TOP" else 0.0) - (0.20 if ally_jg_side == "BOT" else 0.0)
+    if top_lean_score >= 0.14:
+        lean_side = "TOP"
+        lean_label = "靠上半区站位"
+    elif top_lean_score <= -0.14:
+        lean_side = "BOT"
+        lean_label = "靠下半区站位"
+    else:
+        lean_side = "CENTER"
+        lean_label = "站中线偏有视野一侧"
+
+    primary_threat: Optional[str] = None
+    if jg_threat >= sup_threat and jg_threat >= 0.25 and enemy_jg:
+        primary_threat = f"敌方打野 {enemy_jg.zh_name}"
+    elif sup_threat >= 0.25 and enemy_sup:
+        primary_threat = f"敌方辅助 {enemy_sup.zh_name}"
+
+    # Short voice-friendly callout
+    if level == "CRITICAL":
+        if jg_threat >= 0.45 and sup_threat >= 0.35 and enemy_jg and enemy_sup:
+            callout = f"高危预警！{enemy_jg.zh_name}和{enemy_sup.zh_name}均消失，立刻后撤控线，{lean_label}"
+        elif primary_threat:
+            callout = f"防抓预警！{primary_threat}威胁极高，别过中线，{lean_label}"
+        else:
+            callout = f"高危预警！多人消失，立刻后撤，{lean_label}"
+    elif level == "HIGH":
+        who = primary_threat or "敌方野辅"
+        callout = f"注意防抓，{who}动向不明，{lean_label}"
+    elif level == "MEDIUM":
+        callout = f"中等被抓风险，保持警惕并{lean_label}"
+    else:
+        callout = "当前中路相对安全，可按节奏处理兵线"
+
+    return GankAssessment(
+        probability=prob_pct,
+        level=level,
+        lean_side=lean_side,
+        lean_label=lean_label,
+        primary_threat=primary_threat,
+        danger_radius_top=round(min(1.0, danger_top), 2),
+        danger_radius_bot=round(min(1.0, danger_bot), 2),
+        factors=factors[:4],
+        callout=callout,
+    )

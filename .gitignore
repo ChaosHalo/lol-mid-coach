@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+dist/
+build_cache/
+assets/
+_update_tmp/
+app.new/
+app.bak/
+.pending_update
+.just_updated

@@ -1,0 +1,63 @@
+{
+  "capture": {
+    "monitor_index": 1,
+    "minimap_roi": {
+      "left": 1640,
+      "top": 800,
+      "width": 280,
+      "height": 280
+    },
+    "fps": 4.0
+  },
+  "live_api": {
+    "base_url": "https://127.0.0.1:2999",
+    "poll_interval_sec": 1.0,
+    "timeout_sec": 0.8
+  },
+  "vision": {
+    "use_ddragon_icons": true,
+    "icon_cache_dir": "assets/champions",
+    "min_match_confidence": 0.42,
+    "memory_timeout_sec": 45.0
+  },
+  "voice": {
+    "enabled": false,
+    "backend": "windows_sapi",
+    "rate": 2,
+    "volume": 90,
+    "global_cooldown_sec": 5.5,
+    "category_cooldowns": {
+      "gank": 10.0,
+      "wave": 16.0,
+      "roam": 18.0,
+      "objective": 25.0
+    }
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765
+  },
+  "player": {
+    "preferred_role": "MIDDLE",
+    "default_side": "ORDER",
+    "favorite_champions": [
+      "Kled",
+      "Galio",
+      "Pantheon"
+    ],
+    "demo_champion": "Kled"
+  },
+  "update": {
+    "enabled": true,
+    "auto_check_on_startup": true,
+    "github_repo": "ChaosHalo/lol-mid-coach",
+    "manifest_url": "",
+    "mirror_prefixes": [
+      "",
+      "https://gh-proxy.com/",
+      "https://ghfast.top/",
+      "https://mirror.ghproxy.com/"
+    ],
+    "timeout_sec": 10.0
+  }
+}

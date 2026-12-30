@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List
+
+
+@dataclass
+class MinimapROI:
+    left: int = 1640
+    top: int = 800
+    width: int = 280
+    height: int = 280
+
+    def to_mss_region(self) -> Dict[str, int]:
+        return {
+            "left": int(self.left),
+            "top": int(self.top),
+            "width": int(self.width),
+            "height": int(self.height),
+        }
+
+
+@dataclass
+class CaptureConfig:
+    monitor_index: int = 1
+    minimap_roi: MinimapROI = field(default_factory=MinimapROI)
+    fps: float = 4.0
+
+
+@dataclass
+class LiveAPIConfig:
+    base_url: str = "https://127.0.0.1:2999"
+    poll_interval_sec: float = 1.0
+    timeout_sec: float = 0.8
+
+
+@dataclass
+class VisionConfig:
+    use_ddragon_icons: bool = True
+    icon_cache_dir: str = "assets/champions"
+    min_match_confidence: float = 0.42
+    memory_timeout_sec: float = 45.0
+
+
+@dataclass
+class VoiceConfig:
+    enabled: bool = True
+    backend: str = "windows_sapi"  # windows_sapi | console | disabled
+    rate: int = 2  # -10..10 for Windows SAPI
+    volume: int = 90  # 0..100
+    global_cooldown_sec: float = 5.5
+    category_cooldowns: Dict[str, float] = field(
+        default_factory=lambda: {
+            "gank": 10.0,
+            "wave": 16.0,
+            "roam": 18.0,
+            "objective": 25.0,
+        }
+    )
+
+
+@dataclass
+class ServerConfig:
+    host: str = "127.0.0.1"
+    port: int = 8765
+
+
+@dataclass
+class PlayerConfig:
+    preferred_role: str = "MIDDLE"
+    default_side: str = "ORDER"  # ORDER (Blue / bottom-left) or CHAOS (Red / top-right)
+    favorite_champions: List[str] = field(default_factory=lambda: ["Kled", "Galio", "Pantheon"])
+    demo_champion: str = "Pantheon"
+
+
+@dataclass
+class UpdateConfig:
+    enabled: bool = True
+    auto_check_on_startup: bool = True
+    github_repo: str = ""  # e.g. "YourGitHubName/lol-mid-coach"
+    manifest_url: str = ""  # Optional custom URL (overrides github_repo if set)
+    mirror_prefixes: List[str] = field(
+        default_factory=lambda: [
+            "",
+            "https://gh-proxy.com/",
+            "https://ghfast.top/",
+            "https://mirror.ghproxy.com/",
+        ]
+    )
+    timeout_sec: float = 10.0
+
+
+@dataclass
+class AppConfig:
+    capture: CaptureConfig = field(default_factory=CaptureConfig)
+    live_api: LiveAPIConfig = field(default_factory=LiveAPIConfig)
+    vision: VisionConfig = field(default_factory=VisionConfig)
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
+    player: PlayerConfig = field(default_factory=PlayerConfig)
+    update: UpdateConfig = field(default_factory=UpdateConfig)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: Dict[str, Any]) -> "AppConfig":
+        cap_raw = dict(raw.get("capture", {}))
+        roi_raw = cap_raw.pop("minimap_roi", {})
+        capture = CaptureConfig(
+            minimap_roi=MinimapROI(**roi_raw) if roi_raw else MinimapROI(),
+            **cap_raw,
+        )
+        live_api = LiveAPIConfig(**raw.get("live_api", {}))
+        vision = VisionConfig(**raw.get("vision", {}))
+        voice = VoiceConfig(**raw.get("voice", {}))
+        server = ServerConfig(**raw.get("server", {}))
+        player = PlayerConfig(**raw.get("player", {}))
+        update = UpdateConfig(**raw.get("update", {}))
+        return cls(
+            capture=capture,
+            live_api=live_api,
+            vision=vision,
+            voice=voice,
+            server=server,
+            player=player,
+            update=update,
+        )
+
+    @classmethod
+    def load(cls, path: Path) -> "AppConfig":
+        if not path.exists():
+            return cls()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return cls.from_dict(data)
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
