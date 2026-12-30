@@ -20,6 +20,7 @@ WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOOLWINDOW = 0x00000080
 WS_EX_LAYERED = 0x00080000
 WS_EX_NOACTIVATE = 0x08000000
+HWND_TOPMOST = ctypes.c_void_p(-1)
 
 LWA_COLORKEY = 0x00000001
 LWA_ALPHA = 0x00000002
@@ -122,7 +123,7 @@ if sys.platform == "win32":
     _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     _user32.ShowWindow.restype = wintypes.BOOL
     _user32.SetWindowPos.argtypes = [
-        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT
+        wintypes.HWND, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT
     ]
     _user32.SetWindowPos.restype = wintypes.BOOL
     _user32.InvalidateRect.argtypes = [wintypes.HWND, ctypes.c_void_p, wintypes.BOOL]
@@ -326,23 +327,23 @@ class Win32ScreenOverlay:
         banner_x = max(0, (screen_w - self.BANNER_W) // 2)
 
         if self._hwnd_minimap:
-            _user32.SetWindowPos(
-                self._hwnd_minimap, None,
-                int(roi.left), int(roi.top), max(64, int(roi.width)), max(64, int(roi.height)),
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            )
             show_mm = cfg.enabled and cfg.show_minimap_guide
+            _user32.SetWindowPos(
+                self._hwnd_minimap, HWND_TOPMOST,
+                int(roi.left), int(roi.top), max(64, int(roi.width)), max(64, int(roi.height)),
+                SWP_NOACTIVATE,
+            )
             _user32.ShowWindow(self._hwnd_minimap, SW_SHOWNOACTIVATE if show_mm else SW_HIDE)
             if show_mm:
                 _user32.InvalidateRect(self._hwnd_minimap, None, True)
 
         if self._hwnd_banner:
-            _user32.SetWindowPos(
-                self._hwnd_banner, None,
-                banner_x, int(cfg.banner_top_offset), self.BANNER_W, self.BANNER_H,
-                SWP_NOACTIVATE | SWP_NOZORDER,
-            )
             show_bn = cfg.enabled and cfg.show_top_banner
+            _user32.SetWindowPos(
+                self._hwnd_banner, HWND_TOPMOST,
+                banner_x, int(cfg.banner_top_offset), self.BANNER_W, self.BANNER_H,
+                SWP_NOACTIVATE,
+            )
             _user32.ShowWindow(self._hwnd_banner, SW_SHOWNOACTIVATE if show_bn else SW_HIDE)
             if show_bn:
                 _user32.InvalidateRect(self._hwnd_banner, None, True)
@@ -513,7 +514,18 @@ class Win32ScreenOverlay:
                     if lv == "CRITICAL"
                     else (COLOR_MAP["gold"] if lv == "HIGH" else COLOR_MAP.get(snap.guide.move.color, COLOR_MAP["green"]))
                 )
-                line1 = snap.guide.banner_line1
+                arrow_map = {
+                    "ROAM_TOP": "↖ ",
+                    "ROAM_BOT": "↘ ",
+                    "OBJECTIVE_TOP": "↖ ",
+                    "OBJECTIVE_BOT": "↘ ",
+                    "LEAN_TOP": "↖ ",
+                    "LEAN_BOT": "↘ ",
+                    "RECALL": "↙ ",
+                    "HOLD_MID": "● ",
+                }
+                prefix = arrow_map.get(snap.guide.move.action_type, "")
+                line1 = prefix + snap.guide.banner_line1
                 line2 = snap.guide.banner_line2
 
             # Left color strip
