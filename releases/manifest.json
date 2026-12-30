@@ -1,11 +1,11 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "v0.2.0 双脑 AI 大模型教练：支持原生 Gemini（默认2.5 Flash）及通义千问/DeepSeek/智谱/豆包/OpenAI/中转站/本地Ollama 自由切换，新增开局阵容剧本与局内主画面即时视觉决策",
-  "zip_filename": "update_v0.2.0.zip",
-  "zip_size": 82533,
-  "sha256": "3c1b986679f92c372c47bbae935dea7a18b18abbcd9458fab787481eaa76227c",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.2.0.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.2.0/LoL-Mid-Coach-v0.2.0-Portable.zip"
+  "changelog": "新增3档更新策略：仅手动 / 定时检查提醒 / 定时检查+闲时自动静默更新（对局中自动推迟至打完后再重启）",
+  "zip_filename": "update_v0.2.1.zip",
+  "zip_size": 84729,
+  "sha256": "bb9db4d20d05b7f8315e1472db67eb073cb7ee07d0be5339d2037c1aff7eb0b0",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.2.1.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.2.1/LoL-Mid-Coach-v0.2.1-Portable.zip"
 }

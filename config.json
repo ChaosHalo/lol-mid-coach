@@ -49,6 +49,8 @@
   },
   "update": {
     "enabled": true,
+    "policy": "scheduled_notify",
+    "check_interval_min": 30,
     "auto_check_on_startup": true,
     "github_repo": "ChaosHalo/lol-mid-coach",
     "github_branch": "main",

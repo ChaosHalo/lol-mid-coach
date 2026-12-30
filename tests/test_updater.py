@@ -211,3 +211,84 @@ def test_runtime_version_bump_requires_full_reinstall(tmp_path: Path) -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_scheduled_auto_idle_defers_during_match_then_applies_when_idle(tmp_path: Path) -> None:
+    import time
+    from lol_coach.config import AppConfig
+    from lol_coach.models import GameState
+    from lol_coach.output.server import CoachRuntime, UpdateConfigRequest
+
+    # Create simulated portable root
+    portable_root = tmp_path / "LoL-Mid-Coach"
+    app_dir = portable_root / "app"
+    rt_dir = portable_root / "runtime"
+    (app_dir / "lol_coach").mkdir(parents=True)
+    rt_dir.mkdir(parents=True)
+    (rt_dir / "runtime_version.txt").write_text("1", encoding="utf-8")
+    (app_dir / "version.json").write_text(json.dumps({"version": "0.1.0", "runtime_version": 1}), encoding="utf-8")
+    (app_dir / "run.py").write_text("print('old')\n", encoding="utf-8")
+
+    # Serve v0.2.1 over local HTTP
+    host_dir = tmp_path / "host"
+    host_dir.mkdir()
+    patch_zip = host_dir / "update_v0.2.1.zip"
+    sha = _make_valid_patch_zip(patch_zip, version="0.2.1")
+    srv, base_url = _start_static_server(host_dir)
+
+    restart_called = {"count": 0}
+    try:
+        (host_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "version": "0.2.1",
+                    "min_runtime_version": 1,
+                    "changelog": "scheduled idle test",
+                    "zip_url": f"{base_url}/update_v0.2.1.zip",
+                    "zip_size": patch_zip.stat().st_size,
+                    "sha256": sha,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        cfg = AppConfig()
+        cfg.voice.enabled = False
+        cfg.vision.use_ddragon_icons = False
+        cfg.update.policy = "scheduled_auto_idle"
+        cfg.update.check_interval_min = 15
+        cfg.update.manifest_url = f"{base_url}/manifest.json"
+        cfg_path = portable_root / "config.json"
+        cfg.save(cfg_path)
+
+        runtime = CoachRuntime(
+            cfg,
+            cfg_path,
+            mode="live",
+            app_dir=app_dir,
+            on_request_restart=lambda: restart_called.__setitem__("count", restart_called["count"] + 1),
+        )
+        # 1) Simulate player inside an ACTIVE live match -> must DEFER, never interrupt!
+        runtime._cached_live_state = GameState(game_time=300.0, source="live", connected=True)
+        runtime._run_scheduled_check_once()
+        assert runtime._deferred_auto_update is True
+        assert not (portable_root / "app.new").exists()
+        assert restart_called["count"] == 0
+
+        # 2) Simulate match ended (back in lobby / idle) -> must stage & request restart!
+        runtime._cached_live_state = None
+        runtime._maybe_auto_apply(runtime._last_update_check)
+        time.sleep(0.8)
+        assert runtime._deferred_auto_update is False
+        assert (portable_root / "app.new" / "run.py").exists()
+        assert restart_called["count"] == 1
+
+        # 3) Test updating policy via API request persists cleanly
+        res = runtime.update_source_config(UpdateConfigRequest(policy="manual", check_interval_min=60))
+        assert res["policy"] == "manual"
+        assert res["check_interval_min"] == 60
+        assert AppConfig.load(cfg_path).update.policy == "manual"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

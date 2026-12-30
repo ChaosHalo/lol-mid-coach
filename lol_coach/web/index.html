@@ -556,25 +556,46 @@
 
   <!-- Update Center Modal -->
   <div class="modal-backdrop" id="updateModal">
-    <div class="modal-card">
+    <div class="modal-card" style="max-width:520px;">
       <h3>
         <span>软件在线热更新</span>
         <button onclick="closeUpdateModal()" style="padding:3px 9px;">关闭</button>
       </h3>
       <div style="font-size:13px;color:var(--muted);" id="updVerSummary">当前版本：--</div>
-      <div class="modal-note" id="updStatusBox">点击“立即检查”从 GitHub Releases（含国内加速镜像）获取最新版本。</div>
+      <div style="font-size:11px;color:#93c5fd;margin-top:4px;" id="updScheduleMeta">--</div>
+      <div class="modal-note" id="updStatusBox">点击“立即检查”从 GitHub（含国内多路 CDN 镜像）获取最新版本。</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-        <button onclick="runCheckUpdate()">立即检查</button>
+        <button onclick="runCheckUpdate()">立即手动检查</button>
         <button id="btnApplyUpdate" class="update-ready" style="display:none;" onclick="runApplyUpdate()">立即一键更新并重启</button>
       </div>
+
+      <div style="border-top:1px solid var(--border);padding-top:10px;margin-bottom:10px;">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:700;">更新策略（支持手动 / 定时检查 / 闲时自动更新）</div>
+        <select id="updPolicy" class="modal-select" onchange="onUpdatePolicyChange()" style="margin-bottom:8px;">
+          <option value="manual">仅手动更新（不自动后台检查）</option>
+          <option value="scheduled_notify">定时检查 + 亮标提醒（推荐 · 需手动点更新）</option>
+          <option value="scheduled_auto_idle">定时检查 + 闲时自动静默更新（对局中绝不重启，打完自动升）</option>
+        </select>
+        <div id="updIntervalRow" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--muted);margin-bottom:8px;">
+          <span>定时检查间隔：</span>
+          <input id="updIntervalMin" type="number" min="5" max="1440" value="30" style="width:70px;background:#0c1322;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:4px 6px;" />
+          <span>分钟</span>
+          <button type="button" style="font-size:11px;padding:3px 7px;" onclick="document.getElementById('updIntervalMin').value=15">15分</button>
+          <button type="button" style="font-size:11px;padding:3px 7px;" onclick="document.getElementById('updIntervalMin').value=30">30分</button>
+          <button type="button" style="font-size:11px;padding:3px 7px;" onclick="document.getElementById('updIntervalMin').value=60">1小时</button>
+          <button type="button" style="font-size:11px;padding:3px 7px;" onclick="document.getElementById('updIntervalMin').value=360">6小时</button>
+        </div>
+        <button onclick="saveUpdatePolicy()">保存更新策略</button>
+      </div>
+
       <details style="font-size:12px;color:var(--muted);border-top:1px solid var(--border);padding-top:10px;">
-        <summary style="cursor:pointer;margin-bottom:8px;">更新源设置（GitHub 仓库 / 自定义镜像地址）</summary>
+        <summary style="cursor:pointer;margin-bottom:8px;">高级：更新源设置（GitHub 仓库 / 自定义镜像地址）</summary>
         <label style="display:block;margin-bottom:8px;">
           GitHub 仓库（格式：用户名/仓库名，如 ChaosHalo/lol-mid-coach）
           <input id="inpGithubRepo" class="modal-input" placeholder="Owner/lol-mid-coach" />
         </label>
         <label style="display:block;margin-bottom:8px;">
-          自定义 manifest.json 地址（留空则自动使用上方 GitHub Releases）
+          自定义 manifest.json 地址（留空则自动使用上方 GitHub 仓库）
           <input id="inpManifestUrl" class="modal-input" placeholder="https://..." />
         </label>
         <button onclick="saveUpdateSource()">保存更新源</button>
@@ -750,6 +771,30 @@
       }
     }
 
+    function onUpdatePolicyChange() {
+      const pol = document.getElementById('updPolicy').value;
+      document.getElementById('updIntervalRow').style.display = pol === 'manual' ? 'none' : 'flex';
+    }
+
+    async function saveUpdatePolicy() {
+      const policy = document.getElementById('updPolicy').value;
+      const check_interval_min = parseInt(document.getElementById('updIntervalMin').value, 10) || 30;
+      const res = await fetch('/api/update/config', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ policy, check_interval_min })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        const names = {
+          manual: '仅手动更新',
+          scheduled_notify: `定时检查提醒（每 ${data.check_interval_min} 分钟）`,
+          scheduled_auto_idle: `定时检查 + 闲时自动更新（每 ${data.check_interval_min} 分钟，对局中自动推迟）`
+        };
+        document.getElementById('updScheduleMeta').textContent = `已保存策略：${names[data.policy] || data.policy}`;
+      }
+    }
+
     async function openUpdateModal() {
       document.getElementById('updateModal').classList.add('open');
       try {
@@ -758,12 +803,29 @@
         const cur = data.current || {};
         document.getElementById('updVerSummary').textContent =
           `当前版本：v${cur.version || '0.1.0'}（${cur.portable_mode ? '免安装便携版 · 支持自动重启' : '开发源码版'}）`;
+        document.getElementById('updPolicy').value = data.policy || 'scheduled_notify';
+        document.getElementById('updIntervalMin').value = data.check_interval_min || 30;
+        onUpdatePolicyChange();
+
+        let meta = data.policy === 'manual'
+          ? '当前策略：仅手动检查'
+          : `定时检查间隔：每 ${data.check_interval_min || 30} 分钟`;
+        if (data.next_check_in_sec !== null && data.next_check_in_sec !== undefined) {
+          meta += ` | 下次检查约 ${Math.max(1, Math.ceil(data.next_check_in_sec / 60))} 分钟后`;
+        }
+        if (data.deferred_auto_update) {
+          meta += ' | 检测到正在对局中，已排队在本局结束后自动更新';
+        }
+        document.getElementById('updScheduleMeta').textContent = meta;
+
         document.getElementById('inpGithubRepo').value = data.github_repo || '';
         document.getElementById('inpManifestUrl').value = data.manifest_url || '';
         if (data.last_check) {
           renderUpdateCheckResult(data.last_check);
-        } else {
+        } else if (data.policy !== 'manual') {
           await runCheckUpdate();
+        } else {
+          document.getElementById('updStatusBox').textContent = '当前为仅手动更新模式，点击上方「立即手动检查」查看最新版。';
         }
       } catch (e) {
         document.getElementById('updStatusBox').textContent = '获取版本状态失败：' + e;
@@ -1006,7 +1068,10 @@
         }
       }
       const updBtn = document.getElementById('btnUpdate');
-      if (payload.update_available && payload.latest_version) {
+      if (payload.update_deferred && payload.latest_version) {
+        updBtn.textContent = `局后自动更新 v${payload.latest_version}`;
+        updBtn.classList.add('update-ready');
+      } else if (payload.update_available && payload.latest_version) {
         updBtn.textContent = `发现新版 v${payload.latest_version}`;
         updBtn.classList.add('update-ready');
       } else {

@@ -51,8 +51,10 @@ class DemoChampRequest(BaseModel):
 
 
 class UpdateConfigRequest(BaseModel):
-    github_repo: str = ""
-    manifest_url: str = ""
+    github_repo: Optional[str] = None
+    manifest_url: Optional[str] = None
+    policy: Optional[str] = None  # manual | scheduled_notify | scheduled_auto_idle
+    check_interval_min: Optional[int] = None
 
 
 class LLMConfigRequest(BaseModel):
@@ -89,7 +91,12 @@ class CoachRuntime:
 
         self.updater = AppUpdater(config.update, app_dir=self.app_dir)
         self._last_update_check: Optional[UpdateCheckResult] = None
+        self._last_update_check_ts: Optional[float] = None
+        self._next_scheduled_check_mono: float = 0.0
+        self._deferred_auto_update: bool = False
+        self._auto_update_attempted_ver: str = ""
         self._update_busy = False
+        self._update_scheduler_thread: Optional[threading.Thread] = None
 
         # Resolve icon cache dir relative to portable root so cached icons survive updates
         icon_dir = Path(config.vision.icon_cache_dir)
@@ -142,35 +149,135 @@ class CoachRuntime:
         self.voice.start()
         self._thread = threading.Thread(target=self._loop, name="coach-runtime", daemon=True)
         self._thread.start()
+        self._update_scheduler_thread = threading.Thread(
+            target=self._update_scheduler_loop,
+            name="update-scheduler",
+            daemon=True,
+        )
+        self._update_scheduler_thread.start()
+
+    def is_in_active_match(self) -> bool:
+        """True only while a live League of Legends match is actively connected."""
+        return self.mode == "live" and self._cached_live_state is not None
+
+    def _effective_update_policy(self) -> str:
+        pol = (self.config.update.policy or "scheduled_notify").strip()
+        if pol not in ("manual", "scheduled_notify", "scheduled_auto_idle"):
+            return "scheduled_notify"
+        return pol
+
+    def _update_scheduler_loop(self) -> None:
+        """Periodic update checker + safe idle-time auto-updater (never interrupts active matches)."""
+        # Small initial delay so web server finishes binding first
+        for _ in range(4):
+            if not self._running:
+                return
+            time.sleep(0.5)
+
+        policy = self._effective_update_policy()
         if (
             self.config.update.enabled
+            and policy != "manual"
             and self.config.update.auto_check_on_startup
             and self.updater.resolve_manifest_url()
         ):
-            threading.Thread(target=self._bg_check_update, name="update-check", daemon=True).start()
+            self._run_scheduled_check_once()
 
-    def _bg_check_update(self) -> None:
+        while self._running:
+            time.sleep(5.0)
+            if not self._running or not self.config.update.enabled:
+                continue
+
+            policy = self._effective_update_policy()
+            if policy == "manual":
+                with self._lock:
+                    self._deferred_auto_update = False
+                continue
+
+            # 1) If an idle auto-update was deferred during a match and the match has now ended, apply it!
+            if policy == "scheduled_auto_idle":
+                with self._lock:
+                    deferred = self._deferred_auto_update
+                    last_res = self._last_update_check
+                if deferred and not self.is_in_active_match() and last_res and last_res.update_available:
+                    self._maybe_auto_apply(last_res)
+                    continue
+
+            # 2) Periodic scheduled check
+            interval_sec = max(5, int(self.config.update.check_interval_min or 30)) * 60.0
+            now = time.monotonic()
+            if self._next_scheduled_check_mono <= 0.0:
+                self._next_scheduled_check_mono = now + interval_sec
+                continue
+            if now >= self._next_scheduled_check_mono and self.updater.resolve_manifest_url():
+                self._run_scheduled_check_once()
+
+    def _run_scheduled_check_once(self) -> None:
+        interval_sec = max(5, int(self.config.update.check_interval_min or 30)) * 60.0
+        self._next_scheduled_check_mono = time.monotonic() + interval_sec
         try:
             res = self.updater.check_for_updates()
             with self._lock:
                 self._last_update_check = res
+                self._last_update_check_ts = time.time()
+            if (
+                self._effective_update_policy() == "scheduled_auto_idle"
+                and res.ok
+                and res.update_available
+                and not res.requires_full_reinstall
+            ):
+                self._maybe_auto_apply(res)
         except Exception as exc:
-            logger.debug("Startup update check skipped: %s", exc)
+            logger.debug("Scheduled update check error: %s", exc)
+
+    def _maybe_auto_apply(self, res: UpdateCheckResult) -> None:
+        """Apply update automatically ONLY when portable mode + not inside an active LoL match."""
+        if not self.updater.portable_mode:
+            return
+        if res.latest_version == self._auto_update_attempted_ver:
+            return
+        if self.is_in_active_match():
+            with self._lock:
+                self._deferred_auto_update = True
+            logger.info("发现新版 v%s，当前对局中，已推迟至对局结束后自动更新", res.latest_version)
+            return
+
+        self._auto_update_attempted_ver = res.latest_version
+        with self._lock:
+            self._deferred_auto_update = False
+        logger.info("当前处于闲时状态，正在自动静默更新到 v%s ...", res.latest_version)
+        self.apply_update_now()
 
     def check_updates_now(self) -> Dict[str, Any]:
         res = self.updater.check_for_updates()
+        interval_sec = max(5, int(self.config.update.check_interval_min or 30)) * 60.0
         with self._lock:
             self._last_update_check = res
+            self._last_update_check_ts = time.time()
+            self._next_scheduled_check_mono = time.monotonic() + interval_sec
         return res.to_dict()
 
-    def update_source_config(self, github_repo: str, manifest_url: str) -> Dict[str, Any]:
+    def update_source_config(self, req: UpdateConfigRequest) -> Dict[str, Any]:
         with self._lock:
-            self.config.update.github_repo = github_repo.strip()
-            self.config.update.manifest_url = manifest_url.strip()
+            if req.github_repo is not None:
+                self.config.update.github_repo = req.github_repo.strip()
+            if req.manifest_url is not None:
+                self.config.update.manifest_url = req.manifest_url.strip()
+            if req.policy is not None and req.policy.strip() in ("manual", "scheduled_notify", "scheduled_auto_idle"):
+                self.config.update.policy = req.policy.strip()
+                self.config.update.auto_check_on_startup = self.config.update.policy != "manual"
+                if self.config.update.policy != "scheduled_auto_idle":
+                    self._deferred_auto_update = False
+            if req.check_interval_min is not None:
+                self.config.update.check_interval_min = max(5, min(1440, int(req.check_interval_min)))
+            interval_sec = max(5, int(self.config.update.check_interval_min or 30)) * 60.0
+            self._next_scheduled_check_mono = time.monotonic() + interval_sec
             self.updater.config = self.config.update
             self.config.save(self.config_path)
         return {
             "ok": True,
+            "policy": self._effective_update_policy(),
+            "check_interval_min": self.config.update.check_interval_min,
             "github_repo": self.config.update.github_repo,
             "manifest_url": self.config.update.manifest_url,
             "resolved_manifest_url": self.updater.resolve_manifest_url(),
@@ -341,6 +448,8 @@ class CoachRuntime:
                 "portable_mode": ver_info["portable_mode"],
                 "update_available": bool(upd and upd.update_available),
                 "latest_version": upd.latest_version if upd else ver_info["version"],
+                "update_policy": self._effective_update_policy(),
+                "update_deferred": self._deferred_auto_update,
                 "llm_enabled": self.config.llm.enabled,
                 "llm_provider": self.config.llm.provider,
                 "llm_model": self.config.llm.model,
@@ -485,9 +594,20 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
     @app.get("/api/update/status")
     async def update_status() -> JSONResponse:
         ver_info = runtime.updater.current_version_info()
+        next_in = (
+            max(0, int(runtime._next_scheduled_check_mono - time.monotonic()))
+            if runtime._effective_update_policy() != "manual" and runtime._next_scheduled_check_mono > 0
+            else None
+        )
         return JSONResponse(
             {
                 "current": ver_info,
+                "policy": runtime._effective_update_policy(),
+                "check_interval_min": runtime.config.update.check_interval_min,
+                "last_check_ts": runtime._last_update_check_ts,
+                "next_check_in_sec": next_in,
+                "deferred_auto_update": runtime._deferred_auto_update,
+                "in_active_match": runtime.is_in_active_match(),
                 "github_repo": runtime.config.update.github_repo,
                 "manifest_url": runtime.config.update.manifest_url,
                 "resolved_manifest_url": runtime.updater.resolve_manifest_url(),
@@ -502,7 +622,7 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
 
     @app.post("/api/update/config")
     async def update_config(req: UpdateConfigRequest) -> JSONResponse:
-        res = runtime.update_source_config(req.github_repo, req.manifest_url)
+        res = runtime.update_source_config(req)
         return JSONResponse(res)
 
     @app.post("/api/update/apply")

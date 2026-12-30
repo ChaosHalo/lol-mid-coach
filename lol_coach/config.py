@@ -78,6 +78,8 @@ class PlayerConfig:
 @dataclass
 class UpdateConfig:
     enabled: bool = True
+    policy: str = "scheduled_notify"  # manual | scheduled_notify | scheduled_auto_idle
+    check_interval_min: int = 30      # Periodic check interval in minutes (5..1440)
     auto_check_on_startup: bool = True
     github_repo: str = ""  # e.g. "ChaosHalo/lol-mid-coach"
     github_branch: str = "main"
