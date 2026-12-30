@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+import time
+
+from lol_coach.capture.screen import DemoScenarioProvider
+from lol_coach.config import AppConfig, MinimapROI, OverlayConfig
+from lol_coach.engine.coordinator import CoachCoordinator
+from lol_coach.engine.gank_model import evaluate_gank_risk
+from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
+from lol_coach.engine.tactical_guide import evaluate_tactical_guide
+from lol_coach.engine.wave_advisor import evaluate_wave_decision
+from lol_coach.engine.wave_clock import compute_wave_clock
+from lol_coach.models import AbilityCDState, HUDSnapshot, LaneWavePositions, MinimapSnapshot, TrackedChampion
+from lol_coach.output.overlay import Win32ScreenOverlay
+from lol_coach.vision.minimap_tracker import MinimapTracker
+
+
+def test_tactical_guide_generates_roam_path_ult_launch_and_wards() -> None:
+    demo = DemoScenarioProvider(size=280, demo_champion="Pantheon")
+    t = DemoScenarioProvider.START_TIME + 205.0  # Lv6+ Pantheon, prime Bot roam window
+    gs, _ = demo.build_at_time(t)
+    mm = MinimapSnapshot(
+        game_time=t,
+        champions={
+            "Pantheon": TrackedChampion("Pantheon", "潘森", "ORDER", "MIDDLE", visible=True, x=0.56, y=0.44),
+            "Vi": TrackedChampion("Vi", "蔚", "ORDER", "JUNGLE", visible=True, x=0.64, y=0.72),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=True, x=0.22, y=0.14),
+            "Kaisa": TrackedChampion("Kaisa", "卡莎", "CHAOS", "BOTTOM", visible=True, x=0.58, y=0.91),
+            "Nautilus": TrackedChampion("Nautilus", "泰坦", "CHAOS", "UTILITY", visible=True, x=0.60, y=0.89),
+        },
+        waves=LaneWavePositions(top=0.5, mid=0.70, bot=0.28),
+    )
+    wc = compute_wave_clock(gs)
+    hud_r_ready = HUDSnapshot(
+        game_time=t,
+        abilities={"R": AbilityCDState("R", "R 大招", level=1, ready=True, status="READY")},
+        own_ult_ready=True,
+        own_flash_ready=True,
+    )
+    gank = evaluate_gank_risk(gs, mm, hud=hud_r_ready)
+    top_r, bot_r = evaluate_roam_opportunities(gs, mm, wc, hud=hud_r_ready)
+    best = bot_r if bot_r.recommended else None
+    wave = evaluate_wave_decision(gs, mm, wc, gank, best, hud=hud_r_ready)
+    guide = evaluate_tactical_guide(gs, mm, wc, gank, wave, best, hud=hud_r_ready)
+
+    assert guide.move.action_type == "ROAM_BOT"
+    assert len(guide.move.waypoints) == 3
+    assert guide.move.ult_launch_point is not None
+    assert "跳大抓下路" in guide.move.label
+    assert len(guide.wards) >= 1
+    assert guide.banner_line1 and guide.banner_line2
+
+
+def test_tactical_guide_early_raptor_ward_and_red_side_mirror() -> None:
+    demo = DemoScenarioProvider(size=280, demo_champion="Kled")
+    t = 180.0  # Early laning 3:00
+    gs_blue, _ = demo.build_at_time(t)
+    gs_blue.ally_team = "ORDER"
+    mm = MinimapSnapshot(game_time=t, waves=LaneWavePositions(top=0.5, mid=0.5, bot=0.5))
+    wc = compute_wave_clock(gs_blue)
+    gank = evaluate_gank_risk(gs_blue, mm)
+    wave = evaluate_wave_decision(gs_blue, mm, wc, gank, None)
+    guide_blue = evaluate_tactical_guide(gs_blue, mm, wc, gank, wave, None)
+    assert any("F6" in w.name for w in guide_blue.wards)
+    blue_raptor = next(w for w in guide_blue.wards if "F6" in w.name)
+
+    gs_red, _ = demo.build_at_time(t)
+    gs_red.ally_team = "CHAOS"
+    guide_red = evaluate_tactical_guide(gs_red, mm, wc, gank, wave, None)
+    red_raptor = next(w for w in guide_red.wards if "F6" in w.name)
+    # Red-side raptor ward must be mirrored across (0.5, 0.5)
+    assert abs((blue_raptor.x + red_raptor.x) - 1.0) < 0.02
+    assert abs((blue_raptor.y + red_raptor.y) - 1.0) < 0.02
+
+
+def test_win32_overlay_lifecycle_start_paint_stop() -> None:
+    cfg = AppConfig()
+    cfg.vision.use_ddragon_icons = False
+    demo = DemoScenarioProvider(size=280, demo_champion="Galio")
+    tracker = MinimapTracker(cfg.vision)
+    tracker.register_custom_templates(demo.get_synthetic_templates())
+    coord = CoachCoordinator(cfg, tracker)
+    gs, frame = demo.build_at_time(DemoScenarioProvider.START_TIME + 205.0)
+    ab, tm = demo.build_hud_frames(gs.game_time, gs)
+    snap, _ = coord.process_tick(gs, frame, include_preview=False, ability_frame=ab, teammates_frame=tm)
+    assert snap.guide is not None
+
+    # Smoke-test Win32 layered window creation, update, hide, and clean teardown
+    ov = Win32ScreenOverlay(OverlayConfig(enabled=False), MinimapROI(left=1640, top=800, width=280, height=280))
+    ov.start()
+    try:
+        ov.update_snapshot(snap)
+        ov.update_config(OverlayConfig(enabled=True), MinimapROI(left=1640, top=800, width=280, height=280))
+        time.sleep(0.15)
+        ov.update_config(OverlayConfig(enabled=False))
+        time.sleep(0.05)
+    finally:
+        ov.stop()

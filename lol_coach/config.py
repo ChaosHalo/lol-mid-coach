@@ -116,6 +116,16 @@ class LLMConfig:
 
 
 @dataclass
+class OverlayConfig:
+    enabled: bool = False          # Default OFF; one-click toggle in dashboard
+    show_minimap_guide: bool = True
+    show_top_banner: bool = True
+    show_wards: bool = True
+    show_move_path: bool = True
+    banner_top_offset: int = 18
+
+
+@dataclass
 class AppConfig:
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     live_api: LiveAPIConfig = field(default_factory=LiveAPIConfig)
@@ -125,6 +135,7 @@ class AppConfig:
     player: PlayerConfig = field(default_factory=PlayerConfig)
     update: UpdateConfig = field(default_factory=UpdateConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
+    overlay: OverlayConfig = field(default_factory=OverlayConfig)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -148,6 +159,7 @@ class AppConfig:
         player = PlayerConfig(**raw.get("player", {}))
         update = UpdateConfig(**raw.get("update", {}))
         llm = LLMConfig(**raw.get("llm", {}))
+        overlay = OverlayConfig(**raw.get("overlay", {}))
         return cls(
             capture=capture,
             live_api=live_api,
@@ -157,6 +169,7 @@ class AppConfig:
             player=player,
             update=update,
             llm=llm,
+            overlay=overlay,
         )
 
     @classmethod

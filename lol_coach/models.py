@@ -285,6 +285,33 @@ class AITacticalAdvice:
 
 
 @dataclass
+class WardSpot:
+    x: float                      # Normalized minimap X in [0, 1]
+    y: float                      # Normalized minimap Y in [0, 1]
+    name: str                     # e.g. "敌方F6入口眼", "上河道像素草"
+    ward_type: str = "STEALTH"    # "STEALTH" (黄眼/饰品眼) | "CONTROL" (真眼/控制守卫)
+    priority: int = 1             # 1 = primary, 2 = secondary
+    reason: str = ""
+
+
+@dataclass
+class MoveGuidance:
+    action_type: str              # "ROAM_TOP" | "ROAM_BOT" | "OBJECTIVE_TOP" | "OBJECTIVE_BOT" | "LEAN_TOP" | "LEAN_BOT" | "RECALL" | "HOLD_MID"
+    label: str                    # Crisp Chinese movement instruction
+    color: str = "cyan"           # "green" | "cyan" | "gold" | "red"
+    waypoints: List[Tuple[float, float]] = field(default_factory=list)
+    ult_launch_point: Optional[Tuple[float, float]] = None  # For Pantheon/Kled/Galio Lv6 R launch
+
+
+@dataclass
+class TacticalGuide:
+    move: MoveGuidance
+    wards: List[WardSpot] = field(default_factory=list)
+    banner_line1: str = ""        # Ultra-short primary HUD banner line
+    banner_line2: str = ""        # Secondary HUD banner line (ward / AI advice)
+
+
+@dataclass
 class CoachSnapshot:
     timestamp: float
     game_state: GameState
@@ -298,6 +325,7 @@ class CoachSnapshot:
     alerts_log: List[Dict[str, Any]] = field(default_factory=list)
     minimap_jpeg_b64: Optional[str] = None
     hud: Optional[HUDSnapshot] = None
+    guide: Optional[TacticalGuide] = None
     opening_plan: Optional[OpeningMatchupPlan] = None
     ai_advice: Optional[AITacticalAdvice] = None
 

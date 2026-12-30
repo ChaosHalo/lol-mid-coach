@@ -400,6 +400,7 @@
       <button id="btnVoice" onclick="toggleVoice()">本地语音：开</button>
       <button id="btnWebSpeech" onclick="toggleBrowserSpeech()">网页语音：关</button>
       <button id="btnTestVoice" onclick="testVoice()">测试语音</button>
+      <button id="btnOverlay" onclick="openOverlayModal()">屏幕 UI 提示：关</button>
       <button id="btnLLM" onclick="openLLMModal()">AI 大模型：关</button>
       <button id="btnUpdate" onclick="openUpdateModal()">检查更新</button>
     </div>
@@ -437,6 +438,10 @@
             <div class="bar-track"><div class="bar-midline"></div><div id="barBot" class="bar-fill" style="width:50%"></div></div>
             <span id="txtBot">50%</span>
           </div>
+        </div>
+        <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:8px;font-size:12px;">
+          <div style="margin-bottom:5px;"><strong style="color:var(--accent);">走位指引：</strong><span id="guideMoveText">--</span></div>
+          <div id="guideWardsList" style="display:flex;flex-direction:column;gap:4px;color:var(--muted);"></div>
         </div>
       </div>
 
@@ -583,6 +588,34 @@
     </div>
   </div>
 
+  <!-- On-Screen Transparent Click-Through Overlay Config Modal -->
+  <div class="modal-backdrop" id="overlayModal">
+    <div class="modal-card" style="max-width:460px;">
+      <h3>
+        <span>屏幕透明 UI 叠加提示（鼠标穿透）</span>
+        <button onclick="closeOverlayModal()" style="padding:3px 9px;">关闭</button>
+      </h3>
+      <div style="font-size:12px;color:#fcd34d;margin-bottom:10px;line-height:1.5;">
+        纯 Windows 原生分层透明窗口（100% 鼠标穿透、不抢焦点、不读内存）。游戏需设为<strong>无边框窗口</strong>才可见；仅建议用于训练模式/个人研究。
+      </div>
+      <label class="check-row" style="font-weight:700;color:var(--green);margin-bottom:8px;">
+        <input id="ovEnabled" type="checkbox" /> 开启屏幕实时 UI 提示层
+      </label>
+      <label class="check-row"><input id="ovMinimap" type="checkbox" checked /> 在游戏小地图上绘制：走位路线、R 起手点与插眼菱形标点</label>
+      <label class="check-row"><input id="ovMove" type="checkbox" checked /> 显示推荐走位/游走箭头</label>
+      <label class="check-row"><input id="ovWards" type="checkbox" checked /> 显示推荐插眼位置（黄眼/真眼）</label>
+      <label class="check-row"><input id="ovBanner" type="checkbox" checked /> 在屏幕顶部显示极简战术横幅（防抓 + 兵线 + 插眼 + AI）</label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);margin:8px 0 12px;">
+        顶部横幅距屏幕上边距(px)：
+        <input id="ovBannerTop" type="number" min="0" max="500" value="18" style="width:72px;background:#0c1322;color:var(--text);border:1px solid var(--border);border-radius:5px;padding:4px 6px;" />
+      </label>
+      <div style="display:flex;gap:8px;">
+        <button class="update-ready" onclick="saveOverlayConfig()">保存并立即生效</button>
+        <button onclick="quickToggleOverlay()">快速开关叠加层</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Universal Multi-Model LLM Config Modal -->
   <div class="modal-backdrop" id="llmModal">
     <div class="modal-card" style="max-width:540px;max-height:90vh;overflow-y:auto;">
@@ -694,6 +727,7 @@
     let loadedAppVersion = "";
     let waitingForUpdateReload = false;
     let llmPresetsMap = {};
+    let currentOverlayCfg = { enabled: false, show_minimap_guide: true, show_top_banner: true, show_wards: true, show_move_path: true, banner_top_offset: 18 };
     const bgImg = new Image();
 
     function fmtTime(sec) {
@@ -717,6 +751,45 @@
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({champ_id})
       });
+    }
+
+    function openOverlayModal() {
+      document.getElementById('ovEnabled').checked = !!currentOverlayCfg.enabled;
+      document.getElementById('ovMinimap').checked = currentOverlayCfg.show_minimap_guide !== false;
+      document.getElementById('ovMove').checked = currentOverlayCfg.show_move_path !== false;
+      document.getElementById('ovWards').checked = currentOverlayCfg.show_wards !== false;
+      document.getElementById('ovBanner').checked = currentOverlayCfg.show_top_banner !== false;
+      document.getElementById('ovBannerTop').value = currentOverlayCfg.banner_top_offset ?? 18;
+      document.getElementById('overlayModal').classList.add('open');
+    }
+
+    function closeOverlayModal() {
+      document.getElementById('overlayModal').classList.remove('open');
+    }
+
+    async function saveOverlayConfig() {
+      const body = {
+        enabled: document.getElementById('ovEnabled').checked,
+        show_minimap_guide: document.getElementById('ovMinimap').checked,
+        show_move_path: document.getElementById('ovMove').checked,
+        show_wards: document.getElementById('ovWards').checked,
+        show_top_banner: document.getElementById('ovBanner').checked,
+        banner_top_offset: parseInt(document.getElementById('ovBannerTop').value, 10) || 18,
+      };
+      const res = await fetch('/api/overlay/config', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (data.ok && data.overlay) currentOverlayCfg = data.overlay;
+      closeOverlayModal();
+    }
+
+    async function quickToggleOverlay() {
+      const next = !currentOverlayCfg.enabled;
+      document.getElementById('ovEnabled').checked = next;
+      await saveOverlayConfig();
     }
 
     async function openLLMModal() {
@@ -1098,23 +1171,78 @@
         const gs = snap.game_state;
         const mm = snap.minimap;
         const gank = snap.gank;
+        const guide = snap.guide;
 
-        // Draw lean-side guidance arrow near Mid (0.5, 0.5)
-        if (gank && gank.lean_side && gank.lean_side !== 'CENTER') {
+        // 1) Draw tactical movement path, directional arrow & R launch marker
+        if (guide && guide.move && guide.move.waypoints && guide.move.waypoints.length >= 2) {
+          const palette = { green: '#22c55e', cyan: '#38bdf8', gold: '#facc15', red: '#ef4444' };
+          const col = palette[guide.move.color] || '#38bdf8';
+          const pts = guide.move.waypoints.map(p => [p[0] * W, p[1] * H]);
           ctx.save();
-          ctx.strokeStyle = '#38bdf8';
-          ctx.fillStyle = '#38bdf8';
+          ctx.strokeStyle = col;
+          ctx.fillStyle = col;
           ctx.lineWidth = 3;
-          const sx = W * 0.50, sy = H * 0.50;
-          const ex = gank.lean_side === 'TOP' ? W * 0.39 : W * 0.61;
-          const ey = gank.lean_side === 'TOP' ? H * 0.39 : H * 0.61;
+          ctx.setLineDash([6, 4]);
           ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(ex, ey);
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
           ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Arrowhead at destination
+          const [x1, y1] = pts[pts.length - 2];
+          const [x2, y2] = pts[pts.length - 1];
+          const ang = Math.atan2(y2 - y1, x2 - x1);
+          const hl = 10;
           ctx.beginPath();
-          ctx.arc(ex, ey, 5, 0, Math.PI * 2);
+          ctx.moveTo(x2, y2);
+          ctx.lineTo(x2 - hl * Math.cos(ang - 0.45), y2 - hl * Math.sin(ang - 0.45));
+          ctx.lineTo(x2 - hl * Math.cos(ang + 0.45), y2 - hl * Math.sin(ang + 0.45));
+          ctx.closePath();
           ctx.fill();
+
+          // Semi-global R launch ring (Pantheon / Kled / Galio)
+          if (guide.move.ult_launch_point) {
+            const ux = guide.move.ult_launch_point[0] * W;
+            const uy = guide.move.ult_launch_point[1] * H;
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.arc(ux, uy, 10, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = '#facc15';
+            ctx.font = 'bold 10px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('R起手', ux, uy - 12);
+          }
+          ctx.restore();
+        }
+
+        // 2) Draw recommended Ward placement diamonds (Gold=Stealth, Pink=Control)
+        if (guide && guide.wards && guide.wards.length > 0) {
+          ctx.save();
+          for (const wd of guide.wards) {
+            const wx = wd.x * W, wy = wd.y * H;
+            const isPink = wd.ward_type === 'CONTROL';
+            const wcol = isPink ? '#e879f9' : '#facc15';
+            const r = wd.priority === 1 ? 7 : 5;
+            ctx.fillStyle = wcol;
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(wx, wy - r);
+            ctx.lineTo(wx + r, wy);
+            ctx.lineTo(wx, wy + r);
+            ctx.lineTo(wx - r, wy);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = wcol;
+            ctx.font = 'bold 9px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(wd.name.slice(0, 5), wx, wy + r + 10);
+          }
           ctx.restore();
         }
 
@@ -1199,6 +1327,12 @@
         updBtn.textContent = '检查更新';
         updBtn.classList.remove('update-ready');
       }
+      if (payload.overlay) {
+        currentOverlayCfg = payload.overlay;
+        const ovBtn = document.getElementById('btnOverlay');
+        ovBtn.textContent = currentOverlayCfg.enabled ? '屏幕 UI 提示：开' : '屏幕 UI 提示：关';
+        ovBtn.classList.toggle('update-ready', !!currentOverlayCfg.enabled);
+      }
       const llmBtn = document.getElementById('btnLLM');
       const aiTag = document.getElementById('aiModelTag');
       if (payload.llm_enabled && payload.llm_ready) {
@@ -1275,6 +1409,19 @@
         const pct = Math.round((mm.waves[key] || 0.5) * 100);
         document.getElementById(barId).style.width = `${pct}%`;
         document.getElementById(txtId).textContent = `${pct}%`;
+      }
+
+      // Movement & Ward placement summary below minimap
+      if (snap.guide) {
+        document.getElementById('guideMoveText').textContent = (snap.guide.move && snap.guide.move.label) || '--';
+        const wds = snap.guide.wards || [];
+        document.getElementById('guideWardsList').innerHTML = wds.map(w => {
+          const isPink = w.ward_type === 'CONTROL';
+          const badge = isPink
+            ? '<span style="color:#e879f9;font-weight:700;">◆ 真眼</span>'
+            : '<span style="color:#facc15;font-weight:700;">◆ 眼位</span>';
+          return `<div>${badge} <strong style="color:var(--text);">${w.name}</strong>：${w.reason}</div>`;
+        }).join('');
       }
 
       // Gank assessment

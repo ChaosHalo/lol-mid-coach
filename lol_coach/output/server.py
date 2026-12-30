@@ -19,12 +19,13 @@ from lol_coach.capture import (
     ScreenMinimapSource,
     VideoMinimapSource,
 )
-from lol_coach.config import AppConfig, LLMConfig, MinimapROI
+from lol_coach.config import AppConfig, LLMConfig, MinimapROI, OverlayConfig
 from lol_coach.data import DataDragonIconCache
 from lol_coach.engine import CoachCoordinator
 from lol_coach.llm import PROVIDER_PRESETS, DualBrainCoach, LLMClient
 from lol_coach.llm.providers import mask_api_key
 from lol_coach.models import CoachSnapshot, GameState
+from lol_coach.output.overlay import Win32ScreenOverlay
 from lol_coach.output.voice import VoiceAlertEngine
 from lol_coach.updater import AppUpdater, UpdateCheckResult
 from lol_coach.vision import MinimapTracker
@@ -77,6 +78,15 @@ class LLMConfigRequest(BaseModel):
     voice_announce: bool = True
 
 
+class OverlayConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    show_minimap_guide: Optional[bool] = None
+    show_top_banner: Optional[bool] = None
+    show_wards: Optional[bool] = None
+    show_move_path: Optional[bool] = None
+    banner_top_offset: Optional[int] = None
+
+
 class CoachRuntime:
     """Background execution engine coordinating capture, CV, decisions, and voice alerts."""
 
@@ -116,6 +126,7 @@ class CoachRuntime:
         )
         self.tracker = MinimapTracker(config.vision, icon_cache=self.icon_cache)
         self.voice = VoiceAlertEngine(config.voice)
+        self.overlay = Win32ScreenOverlay(config.overlay, config.capture.minimap_roi)
         self.dual_brain = DualBrainCoach(
             config.llm,
             monitor_index=config.capture.monitor_index,
@@ -158,6 +169,7 @@ class CoachRuntime:
         self._running = True
         self.updater.clear_just_updated_flag()
         self.voice.start()
+        self.overlay.start()
         self._thread = threading.Thread(target=self._loop, name="coach-runtime", daemon=True)
         self._thread.start()
         self._update_scheduler_thread = threading.Thread(
@@ -320,6 +332,7 @@ class CoachRuntime:
     def stop(self) -> None:
         self._running = False
         self.voice.stop()
+        self.overlay.stop()
         self.screen_source.close()
         self.hud_source.close()
         if self.video_source is not None:
@@ -342,9 +355,26 @@ class CoachRuntime:
         with self._lock:
             self.config.capture.minimap_roi = roi
             self.screen_source.update_roi(roi)
+            self.overlay.update_roi(roi)
             if self.video_source is not None:
                 self.video_source.update_roi(roi)
             self.config.save(self.config_path)
+
+    def update_overlay_config(self, req: OverlayConfigRequest) -> Dict[str, Any]:
+        with self._lock:
+            cur = self.config.overlay
+            new_cfg = OverlayConfig(
+                enabled=cur.enabled if req.enabled is None else bool(req.enabled),
+                show_minimap_guide=cur.show_minimap_guide if req.show_minimap_guide is None else bool(req.show_minimap_guide),
+                show_top_banner=cur.show_top_banner if req.show_top_banner is None else bool(req.show_top_banner),
+                show_wards=cur.show_wards if req.show_wards is None else bool(req.show_wards),
+                show_move_path=cur.show_move_path if req.show_move_path is None else bool(req.show_move_path),
+                banner_top_offset=cur.banner_top_offset if req.banner_top_offset is None else max(0, min(600, int(req.banner_top_offset))),
+            )
+            self.config.overlay = new_cfg
+            self.overlay.update_config(new_cfg, self.config.capture.minimap_roi)
+            self.config.save(self.config_path)
+            return {"ok": True, "overlay": self.config.overlay.__dict__}
 
     def update_hud_rois(
         self,
@@ -486,6 +516,7 @@ class CoachRuntime:
                 "ability_bar_roi": self.config.capture.ability_bar_roi.to_mss_region(),
                 "teammates_hud_roi": self.config.capture.teammates_hud_roi.to_mss_region(),
                 "hud_scan_enabled": self.config.capture.hud_scan_enabled,
+                "overlay": self.config.overlay.__dict__,
                 "snapshot": self._latest_snapshot,
             }
 
@@ -582,6 +613,7 @@ class CoachRuntime:
     ) -> None:
         for al in alerts:
             self.voice.enqueue(al)
+        self.overlay.update_snapshot(snap)
         snap_dict = snap.to_dict()
         with self._lock:
             self._latest_tick_objs = (gs, snap, frame)
@@ -724,6 +756,10 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
     async def llm_analyze_now() -> JSONResponse:
         res = await asyncio.to_thread(runtime.analyze_with_llm_now)
         return JSONResponse(res)
+
+    @app.post("/api/overlay/config")
+    async def overlay_config(req: OverlayConfigRequest) -> JSONResponse:
+        return JSONResponse(runtime.update_overlay_config(req))
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

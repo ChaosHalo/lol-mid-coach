@@ -11,6 +11,7 @@ import numpy as np
 from lol_coach.config import AppConfig
 from lol_coach.engine.gank_model import evaluate_gank_risk
 from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
+from lol_coach.engine.tactical_guide import evaluate_tactical_guide
 from lol_coach.engine.wave_advisor import evaluate_wave_decision
 from lol_coach.engine.wave_clock import compute_wave_clock
 from lol_coach.llm.brain import DualBrainCoach
@@ -120,6 +121,17 @@ class CoachCoordinator:
             )
             opening_plan, ai_advice, _ = self.dual_brain.get_state()
 
+        guide = evaluate_tactical_guide(
+            game_state=game_state,
+            minimap=minimap_snap,
+            wave_clock=wave_clock,
+            gank=gank,
+            wave=wave_decision,
+            best_roam=best_roam,
+            hud=hud_snap,
+            ai_advice=ai_advice,
+        )
+
         alerts = self._generate_alerts(game_state.game_time, gank, wave_decision, best_roam, wave_clock)
         for al in alerts:
             self._alerts_log.appendleft(
@@ -148,6 +160,7 @@ class CoachCoordinator:
             alerts_log=list(self._alerts_log),
             minimap_jpeg_b64=preview_b64,
             hud=hud_snap,
+            guide=guide,
             opening_plan=opening_plan,
             ai_advice=ai_advice,
         )

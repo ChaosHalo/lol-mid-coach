@@ -86,5 +86,13 @@
     "auto_interval_sec": 35.0,
     "voice_announce": true,
     "timeout_sec": 15.0
+  },
+  "overlay": {
+    "enabled": false,
+    "show_minimap_guide": true,
+    "show_top_banner": true,
+    "show_wards": true,
+    "show_move_path": true,
+    "banner_top_offset": 18
   }
 }
