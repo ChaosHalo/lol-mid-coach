@@ -13,6 +13,7 @@ from lol_coach.config import LLMConfig
 from lol_coach.llm.providers import LLMClient
 from lol_coach.models import (
     AITacticalAdvice,
+    EnemyFlashTimer,
     GankAssessment,
     GameState,
     HUDSnapshot,
@@ -159,6 +160,7 @@ class DualBrainCoach:
         roam_bot: RoamOpportunity,
         fallback_frame: Optional[np.ndarray] = None,
         hud: Optional[HUDSnapshot] = None,
+        enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
     ) -> None:
         """Non-blocking hook called every Fast-Brain tick to trigger opening plan / periodic analysis."""
         if not self.config.enabled or not self.client.is_ready():
@@ -201,7 +203,7 @@ class DualBrainCoach:
         if trigger_tactical:
             threading.Thread(
                 target=self._run_tactical_analysis,
-                args=(game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame, hud),
+                args=(game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame, hud, enemy_flashes),
                 name="llm-tactical",
                 daemon=True,
             ).start()
@@ -217,6 +219,7 @@ class DualBrainCoach:
         roam_bot: RoamOpportunity,
         fallback_frame: Optional[np.ndarray] = None,
         hud: Optional[HUDSnapshot] = None,
+        enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
     ) -> AITacticalAdvice:
         """Run an immediate synchronous tactical analysis (invoked by the dashboard '立即AI决策' button)."""
         if not self.client.is_ready():
@@ -228,7 +231,7 @@ class DualBrainCoach:
             self._tactical_in_flight = True
             self._last_tactical_mono = time.monotonic()
         return self._run_tactical_analysis(
-            game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame, hud
+            game_state, minimap, wave_clock, gank, wave, roam_top, roam_bot, fallback_frame, hud, enemy_flashes
         )
 
     @staticmethod
@@ -281,6 +284,7 @@ class DualBrainCoach:
         roam_bot: RoamOpportunity,
         fallback_frame: Optional[np.ndarray],
         hud: Optional[HUDSnapshot] = None,
+        enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
     ) -> AITacticalAdvice:
         try:
             ally_mid = gs.active_player()
@@ -329,6 +333,16 @@ class DualBrainCoach:
                     f"我方队友状态: {'; '.join(tm_parts)}\n"
                 )
 
+            flash_section = ""
+            if enemy_flashes:
+                down_list = [
+                    f"{ef.role_zh}{ef.zh_name}(剩{int(ef.remaining_sec)}s{' 即将转好!' if ef.status == 'SOON_READY' else ''})"
+                    for ef in enemy_flashes
+                    if ef.status in ("ON_COOLDOWN", "SOON_READY")
+                ]
+                if down_list:
+                    flash_section = f"敌方闪现冷却中: {', '.join(down_list)}\n"
+
             m = int(gs.game_time // 60)
             s = int(gs.game_time % 60)
             prompt = (
@@ -337,6 +351,7 @@ class DualBrainCoach:
                 f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{v.level} "
                 f"血量{int(v.hp_ratio*100)}% 资源{int(v.resource_ratio*100)}%({v.resource_type}) 金币{int(v.current_gold)}g\n"
                 f"{hud_section}"
+                f"{flash_section}"
                 f"三路兵线进度(0己方塔~100敌方塔): 上{int(mm.waves.top*100)}% 中{int(mm.waves.mid*100)}% 下{int(mm.waves.bot*100)}%\n"
                 f"敌方状态: {'; '.join(enemy_lines)}\n"
                 f"本地快脑参考: 被Gank风险{int(gank.probability)}%({gank.lean_label}), "

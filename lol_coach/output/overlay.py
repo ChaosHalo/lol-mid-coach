@@ -6,9 +6,10 @@ import logging
 import math
 import sys
 import threading
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 from lol_coach.config import MinimapROI, OverlayConfig
+from lol_coach.engine.flash_tracker import ROLE_ORDER, format_mmss
 from lol_coach.models import CoachSnapshot
 
 logger = logging.getLogger(__name__)
@@ -33,8 +34,11 @@ SWP_NOZORDER = 0x0004
 WM_DESTROY = 0x0002
 WM_PAINT = 0x000F
 WM_ERASEBKGND = 0x0014
+WM_HOTKEY = 0x0312
 WM_USER_SYNC = 0x0401
 WM_USER_CLOSE = 0x0402
+MOD_ALT = 0x0001
+MOD_NOREPEAT = 0x4000
 
 PS_SOLID = 0
 PS_DASH = 1
@@ -149,6 +153,10 @@ if sys.platform == "win32":
     _user32.PostQuitMessage.argtypes = [ctypes.c_int]
     _user32.GetSystemMetrics.argtypes = [ctypes.c_int]
     _user32.GetSystemMetrics.restype = ctypes.c_int
+    _user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+    _user32.RegisterHotKey.restype = wintypes.BOOL
+    _user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.UnregisterHotKey.restype = wintypes.BOOL
 
     _gdi32.CreateSolidBrush.argtypes = [wintypes.COLORREF]
     _gdi32.CreateSolidBrush.restype = wintypes.HBRUSH
@@ -189,12 +197,19 @@ class Win32ScreenOverlay:
       2) Top-Center Compact Tactical Banner: gank risk, wave action, primary ward spot, AI callout.
     """
 
-    BANNER_W = 760
+    BANNER_W = 780
     BANNER_H = 58
+    BANNER_H_FLASH = 84
 
-    def __init__(self, config: OverlayConfig, minimap_roi: MinimapROI) -> None:
+    def __init__(
+        self,
+        config: OverlayConfig,
+        minimap_roi: MinimapROI,
+        on_flash_hotkey: Optional[Callable[[str], None]] = None,
+    ) -> None:
         self.config = config
         self.minimap_roi = minimap_roi
+        self.on_flash_hotkey = on_flash_hotkey
         self._lock = threading.Lock()
         self._snapshot: Optional[CoachSnapshot] = None
         self._running = False
@@ -203,6 +218,7 @@ class Win32ScreenOverlay:
         self._hwnd_minimap: Optional[int] = None
         self._hwnd_banner: Optional[int] = None
         self._wndproc_cb = None
+        self._registered_hotkeys: list = []
 
     @property
     def enabled(self) -> bool:
@@ -304,6 +320,12 @@ class Win32ScreenOverlay:
                 _user32.SetLayeredWindowAttributes(self._hwnd_minimap, COLORKEY_BLACK, 0, LWA_COLORKEY)
             if self._hwnd_banner:
                 _user32.SetLayeredWindowAttributes(self._hwnd_banner, 0, 224, LWA_ALPHA)
+                # Register Alt+1..Alt+5 global hotkeys to mark enemy Top/JG/Mid/Bot/Sup Flash in-game
+                if self.on_flash_hotkey is not None:
+                    for idx in range(5):
+                        hk_id = 101 + idx
+                        if _user32.RegisterHotKey(self._hwnd_banner, hk_id, MOD_ALT | MOD_NOREPEAT, ord("1") + idx):
+                            self._registered_hotkeys.append(hk_id)
 
             self._apply_visibility_and_geometry()
             self._ready_evt.set()
@@ -338,10 +360,16 @@ class Win32ScreenOverlay:
                 _user32.InvalidateRect(self._hwnd_minimap, None, True)
 
         if self._hwnd_banner:
+            with self._lock:
+                snap = self._snapshot
+            has_flash_bar = bool(
+                snap and any(ef.status in ("ON_COOLDOWN", "SOON_READY") for ef in (snap.enemy_flashes or []))
+            )
+            bh = self.BANNER_H_FLASH if has_flash_bar else self.BANNER_H
             show_bn = cfg.enabled and cfg.show_top_banner
             _user32.SetWindowPos(
                 self._hwnd_banner, HWND_TOPMOST,
-                banner_x, int(cfg.banner_top_offset), self.BANNER_W, self.BANNER_H,
+                banner_x, int(cfg.banner_top_offset), self.BANNER_W, bh,
                 SWP_NOACTIVATE,
             )
             _user32.ShowWindow(self._hwnd_banner, SW_SHOWNOACTIVATE if show_bn else SW_HIDE)
@@ -351,10 +379,25 @@ class Win32ScreenOverlay:
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
         if msg == WM_ERASEBKGND:
             return 1
+        if msg == WM_HOTKEY:
+            hk_idx = int(wparam) - 101
+            if 0 <= hk_idx < len(ROLE_ORDER) and self.on_flash_hotkey is not None:
+                try:
+                    self.on_flash_hotkey(ROLE_ORDER[hk_idx])
+                except Exception:
+                    pass
+            return 0
         if msg == WM_USER_SYNC:
             self._apply_visibility_and_geometry()
             return 0
         if msg == WM_USER_CLOSE:
+            if self._hwnd_banner:
+                for hk_id in self._registered_hotkeys:
+                    try:
+                        _user32.UnregisterHotKey(self._hwnd_banner, hk_id)
+                    except Exception:
+                        pass
+                self._registered_hotkeys.clear()
             if self._hwnd_minimap:
                 _user32.DestroyWindow(self._hwnd_minimap)
                 self._hwnd_minimap = None
@@ -488,8 +531,15 @@ class Win32ScreenOverlay:
             with self._lock:
                 snap = self._snapshot
 
+            active_flashes = (
+                [ef for ef in (snap.enemy_flashes or []) if ef.status in ("ON_COOLDOWN", "SOON_READY")]
+                if snap is not None
+                else []
+            )
+            bh = self.BANNER_H_FLASH if active_flashes else self.BANNER_H
+
             # Dark esports banner card
-            rc = wintypes.RECT(0, 0, self.BANNER_W, self.BANNER_H)
+            rc = wintypes.RECT(0, 0, self.BANNER_W, bh)
             bg = _gdi32.CreateSolidBrush(COLOR_MAP["bg_dark"])
             _user32.FillRect(hdc, ctypes.byref(rc), bg)
             _gdi32.DeleteObject(bg)
@@ -498,14 +548,14 @@ class Win32ScreenOverlay:
             bpen = _gdi32.CreatePen(PS_SOLID, 1, COLOR_MAP["border"])
             op = _gdi32.SelectObject(hdc, bpen)
             ob = _gdi32.SelectObject(hdc, _gdi32.GetStockObject(NULL_BRUSH))
-            _gdi32.Rectangle(hdc, 0, 0, self.BANNER_W, self.BANNER_H)
+            _gdi32.Rectangle(hdc, 0, 0, self.BANNER_W, bh)
             _gdi32.SelectObject(hdc, ob)
             _gdi32.SelectObject(hdc, op)
             _gdi32.DeleteObject(bpen)
 
             accent = COLOR_MAP["cyan"]
             line1 = "LoL 中单助手屏幕提示已开启 · 等待对局数据..."
-            line2 = "可在副屏看板随时一键关闭或隐藏顶部横幅"
+            line2 = "可在副屏看板随时一键关闭或按 Alt+1~5 记录敌方闪现"
 
             if snap is not None and snap.guide is not None:
                 lv = snap.gank.level
@@ -529,7 +579,7 @@ class Win32ScreenOverlay:
                 line2 = snap.guide.banner_line2
 
             # Left color strip
-            strip_rc = wintypes.RECT(0, 0, 6, self.BANNER_H)
+            strip_rc = wintypes.RECT(0, 0, 6, bh)
             sbr = _gdi32.CreateSolidBrush(accent)
             _user32.FillRect(hdc, ctypes.byref(strip_rc), sbr)
             _gdi32.DeleteObject(sbr)
@@ -553,9 +603,30 @@ class Win32ScreenOverlay:
             )
             of2 = _gdi32.SelectObject(hdc, f2)
             _gdi32.SetTextColor(hdc, COLOR_MAP["white"])
-            r2 = wintypes.RECT(16, 30, self.BANNER_W - 14, self.BANNER_H - 4)
+            r2 = wintypes.RECT(16, 30, self.BANNER_W - 14, 54)
             _user32.DrawTextW(hdc, line2, -1, ctypes.byref(r2), DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
             _gdi32.SelectObject(hdc, of2)
             _gdi32.DeleteObject(f2)
+
+            # Line 3 (Active Enemy Flash Cooldowns bar - only shown when 1+ flashes tracked!)
+            if active_flashes:
+                any_soon = any(ef.status == "SOON_READY" for ef in active_flashes)
+                parts = []
+                for ef in active_flashes:
+                    if ef.status == "SOON_READY":
+                        parts.append(f"⚠{ef.role_zh[0]}·{ef.zh_name} {int(ef.remaining_sec)}s转好!")
+                    else:
+                        ready_txt = format_mmss(ef.ready_at or 0.0)
+                        parts.append(f"{ef.role_zh[0]}·{ef.zh_name} {format_mmss(ef.remaining_sec)}({ready_txt}好)")
+                flash_line = "⚡敌方闪现CD: " + "  |  ".join(parts)
+                f3 = _gdi32.CreateFontW(
+                    -13, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Microsoft YaHei"
+                )
+                of3 = _gdi32.SelectObject(hdc, f3)
+                _gdi32.SetTextColor(hdc, COLOR_MAP["red"] if any_soon else COLOR_MAP["gold"])
+                r3 = wintypes.RECT(16, 55, self.BANNER_W - 14, bh - 4)
+                _user32.DrawTextW(hdc, flash_line, -1, ctypes.byref(r3), DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS)
+                _gdi32.SelectObject(hdc, of3)
+                _gdi32.DeleteObject(f3)
         finally:
             _user32.EndPaint(hwnd, ctypes.byref(ps))

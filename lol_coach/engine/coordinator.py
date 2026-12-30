@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 
 from lol_coach.config import AppConfig
+from lol_coach.engine.flash_tracker import EnemyFlashTracker
 from lol_coach.engine.gank_model import evaluate_gank_risk
 from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
 from lol_coach.engine.tactical_guide import evaluate_tactical_guide
@@ -21,7 +22,7 @@ from lol_coach.vision.minimap_tracker import MinimapTracker
 
 
 class CoachCoordinator:
-    """Runs one end-to-end decision tick: frame + GameState -> CV -> HUD -> Gank/Wave/Roam -> CoachSnapshot + Alerts."""
+    """Runs one end-to-end decision tick: frame + GameState -> CV -> HUD -> Flash -> Gank/Wave/Roam -> CoachSnapshot + Alerts."""
 
     def __init__(
         self,
@@ -29,11 +30,13 @@ class CoachCoordinator:
         tracker: MinimapTracker,
         dual_brain: Optional[DualBrainCoach] = None,
         hud_scanner: Optional[HUDScanner] = None,
+        flash_tracker: Optional[EnemyFlashTracker] = None,
     ) -> None:
         self.config = config
         self.tracker = tracker
         self.dual_brain = dual_brain
         self.hud_scanner = hud_scanner or HUDScanner()
+        self.flash_tracker = flash_tracker or EnemyFlashTracker()
         self._alerts_log: Deque[Dict[str, Any]] = deque(maxlen=25)
         self._last_gank_level: str = "LOW"
         self._last_wave_key: str = ""
@@ -46,6 +49,7 @@ class CoachCoordinator:
         self._last_roam_lane = None
         self._last_obj_notified = None
         self.hud_scanner.reset()
+        self.flash_tracker.reset()
         if self.dual_brain is not None:
             self.dual_brain.reset_match()
 
@@ -68,9 +72,12 @@ class CoachCoordinator:
                 include_preview=include_preview,
             )
 
+        enemy_flashes, flash_alerts = self.flash_tracker.update(game_state)
         wave_clock = compute_wave_clock(game_state)
         gank = evaluate_gank_risk(game_state, minimap_snap, hud=hud_snap)
-        roam_top, roam_bot = evaluate_roam_opportunities(game_state, minimap_snap, wave_clock, hud=hud_snap)
+        roam_top, roam_bot = evaluate_roam_opportunities(
+            game_state, minimap_snap, wave_clock, hud=hud_snap, enemy_flashes=enemy_flashes
+        )
 
         # Apply optional Slow-Brain opening matchup biases to Fast-Brain numeric scores
         opening_plan = None
@@ -118,6 +125,7 @@ class CoachCoordinator:
                 roam_bot=roam_bot,
                 fallback_frame=minimap_frame,
                 hud=hud_snap,
+                enemy_flashes=enemy_flashes,
             )
             opening_plan, ai_advice, _ = self.dual_brain.get_state()
 
@@ -132,7 +140,7 @@ class CoachCoordinator:
             ai_advice=ai_advice,
         )
 
-        alerts = self._generate_alerts(game_state.game_time, gank, wave_decision, best_roam, wave_clock)
+        alerts = flash_alerts + self._generate_alerts(game_state.game_time, gank, wave_decision, best_roam, wave_clock)
         for al in alerts:
             self._alerts_log.appendleft(
                 {
@@ -161,6 +169,7 @@ class CoachCoordinator:
             minimap_jpeg_b64=preview_b64,
             hud=hud_snap,
             guide=guide,
+            enemy_flashes=enemy_flashes,
             opening_plan=opening_plan,
             ai_advice=ai_advice,
         )

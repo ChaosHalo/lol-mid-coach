@@ -379,6 +379,43 @@
       display: block;
       margin-top: 6px;
     }
+    .flash-grid {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+    }
+    @media (max-width: 720px) {
+      .flash-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    .flash-card {
+      background: #0f1728;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 6px;
+      text-align: center;
+      font-size: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .flash-card.cd { border-color: rgba(249,115,22,0.75); background: rgba(124,45,18,0.28); }
+    .flash-card.soon {
+      border-color: #ef4444;
+      background: rgba(153,27,27,0.38);
+      box-shadow: 0 0 12px rgba(239,68,68,0.45);
+    }
+    .flash-card.noflash { opacity: 0.55; }
+    .flash-main-btn {
+      width: 100%;
+      padding: 5px 4px;
+      font-size: 12px;
+      font-weight: 700;
+      border-radius: 6px;
+    }
+    .flash-timer { font-size: 16px; font-weight: 800; color: var(--gold); font-variant-numeric: tabular-nums; }
+    .flash-card.soon .flash-timer { color: #fca5a5; }
+    .flash-sub-btns { display: flex; gap: 4px; justify-content: center; }
+    .flash-sub-btns button { font-size: 10px; padding: 2px 5px; }
   </style>
 </head>
 <body>
@@ -525,6 +562,14 @@
         </h2>
         <div class="skill-grid" id="skillGrid"></div>
         <div id="allyStatusList" style="margin-top:6px;"></div>
+      </div>
+
+      <div class="card">
+        <h2>
+          <span>敌方闪现计时器（一键记闪 · 游戏内 Alt+1~5）</span>
+          <span style="font-size:11px;color:var(--gold);">剩 30 秒自动预警</span>
+        </h2>
+        <div class="flash-grid" id="enemyFlashGrid"></div>
       </div>
 
       <div class="card">
@@ -790,6 +835,30 @@
       const next = !currentOverlayCfg.enabled;
       document.getElementById('ovEnabled').checked = next;
       await saveOverlayConfig();
+    }
+
+    async function markEnemyFlash(role) {
+      await fetch('/api/flash/mark', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ role, cooldown_sec: 300.0, used_ago_sec: 0.0 })
+      });
+    }
+
+    async function adjustEnemyFlash(role, delta_sec) {
+      await fetch('/api/flash/adjust', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ role, delta_sec })
+      });
+    }
+
+    async function clearEnemyFlash(role) {
+      await fetch('/api/flash/clear', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ role })
+      });
     }
 
     async function openLLMModal() {
@@ -1538,6 +1607,41 @@
             <div class="hp-track"><div class="hp-fill" style="width:${pct}%;background:${barColor}"></div></div>
             <div style="text-align:right;font-variant-numeric:tabular-nums;">${t.is_dead ? '阵亡' : pct + '%'}</div>
             <div style="text-align:right;font-size:11px;color:${pct < 35 && !t.is_dead ? 'var(--red)' : 'var(--muted)'};">${t.status_zh}</div>
+          </div>`;
+        }).join('');
+      }
+
+      // Enemy Flash Manual Timers (5 clickable role buttons + Alt+1..5 shortcuts)
+      const efList = snap.enemy_flashes || [];
+      if (efList.length > 0) {
+        document.getElementById('enemyFlashGrid').innerHTML = efList.map(ef => {
+          const shortRole = ef.role_zh ? ef.role_zh[0] : ef.role;
+          if (ef.status === 'NO_FLASH') {
+            return `<div class="flash-card noflash">
+              <div><strong>${ef.zh_name}</strong> <span style="color:var(--muted);">${shortRole}</span></div>
+              <div style="color:var(--muted);margin:6px 0;">未带闪现</div>
+              <div style="font-size:10px;color:#64748b;">${ef.hotkey}</div>
+            </div>`;
+          }
+          if (ef.status === 'ON_COOLDOWN' || ef.status === 'SOON_READY') {
+            const isSoon = ef.status === 'SOON_READY';
+            const cls = isSoon ? 'soon' : 'cd';
+            const remTxt = fmtTime(ef.remaining_sec);
+            const readyTxt = fmtTime(ef.ready_at || 0);
+            return `<div class="flash-card ${cls}">
+              <div><strong>${ef.zh_name}</strong> <span style="color:var(--muted);">${shortRole} · ${ef.hotkey}</span></div>
+              <div class="flash-timer">${isSoon ? '⚠ ' + Math.ceil(ef.remaining_sec) + 's!' : remTxt}</div>
+              <div style="font-size:10px;color:${isSoon ? '#fecaca' : 'var(--muted)'};">${isSoon ? '即将转好!' : readyTxt + ' 转好'}</div>
+              <div class="flash-sub-btns">
+                <button onclick="adjustEnemyFlash('${ef.role}', -40)" title="有CD鞋/星界洞悉减40秒">-40s</button>
+                <button onclick="clearEnemyFlash('${ef.role}')" title="重置为就绪">重置</button>
+              </div>
+            </div>`;
+          }
+          return `<div class="flash-card">
+            <div><strong>${ef.zh_name}</strong> <span style="color:var(--muted);">${shortRole}</span></div>
+            <button class="flash-main-btn" onclick="markEnemyFlash('${ef.role}')">⚡ 交闪</button>
+            <div style="font-size:10px;color:var(--muted);">快捷键 ${ef.hotkey}</div>
           </div>`;
         }).join('');
       }

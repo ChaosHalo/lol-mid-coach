@@ -1,11 +1,11 @@
 {
-  "version": "0.4.1",
+  "version": "0.5.0",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "修复屏幕透明UI叠加层在切换游戏窗口时的HWND_TOPMOST持续置顶，顶部提示条新增方向大箭头指示",
-  "zip_filename": "update_v0.4.1.zip",
-  "zip_size": 109179,
-  "sha256": "725bd1b08bb6edbf2307a836a41449204e9344d885f1d242136f1088889c6c67",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.4.1.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.4.1/LoL-Mid-Coach-v0.4.1-Portable.zip"
+  "changelog": "v0.5.0 新增敌方闪现一键计时器(看板按钮+游戏内Alt+1~5快捷键)，剩30秒自动高亮与语音提醒，同步显示在游戏屏幕顶部透明UI，并自动给抓无闪边路加分及喂给Gemini",
+  "zip_filename": "update_v0.5.0.zip",
+  "zip_size": 114483,
+  "sha256": "e124ecd2f3a6d343de6831dd60a41249c76f10c8b7259e0bb3478019424c9bc6",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.5.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.5.0/LoL-Mid-Coach-v0.5.0-Portable.zip"
 }

@@ -5,6 +5,7 @@ from typing import List, Optional, Tuple
 
 from lol_coach.data.champions import get_champion_profile
 from lol_coach.models import (
+    EnemyFlashTimer,
     GameState,
     HUDSnapshot,
     MinimapSnapshot,
@@ -62,6 +63,7 @@ def _evaluate_lane(
     minimap: MinimapSnapshot,
     wave_clock: WaveClockState,
     hud: Optional[HUDSnapshot] = None,
+    enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
 ) -> RoamOpportunity:
     lane_zh = "上路" if lane == "TOP" else "下路"
     ally_team = game_state.ally_team
@@ -203,6 +205,20 @@ def _evaluate_lane(
                     score += 6.0
                     reasons.append(f"我方打野{jg_hud.zh_name}状态健康且大招就绪")
 
+    # 5d) Enemy side-laner Flash DOWN bonus!
+    if enemy_flashes:
+        no_flash_targets = [
+            ef for ef in enemy_flashes
+            if ef.role in target_roles and (ef.status in ("ON_COOLDOWN", "SOON_READY") and ef.remaining_sec >= 12.0 or ef.status == "NO_FLASH")
+        ]
+        if no_flash_targets:
+            t_ef = no_flash_targets[0]
+            score += 12.0
+            if t_ef.status == "NO_FLASH":
+                reasons.append(f"敌方{t_ef.zh_name}未带闪现，抓边击杀率大幅提升")
+            else:
+                reasons.append(f"敌方{t_ef.zh_name}闪现冷却中（剩{int(t_ef.remaining_sec)}s），抓{lane_zh}极易击杀")
+
     # 6) Own health / early game guardrails
     hp_threshold = 0.42 if mid_prof.champ_id == "Kled" else 0.50
     if game_state.active_vitals.hp_ratio < hp_threshold:
@@ -255,7 +271,8 @@ def evaluate_roam_opportunities(
     minimap: MinimapSnapshot,
     wave_clock: WaveClockState,
     hud: Optional[HUDSnapshot] = None,
+    enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
 ) -> Tuple[RoamOpportunity, RoamOpportunity]:
-    top_opp = _evaluate_lane("TOP", game_state, minimap, wave_clock, hud=hud)
-    bot_opp = _evaluate_lane("BOT", game_state, minimap, wave_clock, hud=hud)
+    top_opp = _evaluate_lane("TOP", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes)
+    bot_opp = _evaluate_lane("BOT", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes)
     return top_opp, bot_opp

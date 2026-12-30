@@ -312,6 +312,21 @@ class TacticalGuide:
 
 
 @dataclass
+class EnemyFlashTimer:
+    champ_id: str
+    zh_name: str
+    role: str                      # "TOP" | "JUNGLE" | "MIDDLE" | "BOTTOM" | "UTILITY"
+    role_zh: str                   # "上单" | "打野" | "中单" | "下路" | "辅助"
+    has_flash: bool = True         # False if enemy didn't bring Flash
+    status: str = "READY"          # "READY" | "ON_COOLDOWN" | "SOON_READY" | "NO_FLASH"
+    used_at: Optional[float] = None
+    ready_at: Optional[float] = None
+    remaining_sec: float = 0.0
+    cooldown_total: float = 300.0
+    hotkey: str = ""               # "Alt+1" .. "Alt+5"
+
+
+@dataclass
 class CoachSnapshot:
     timestamp: float
     game_state: GameState
@@ -326,6 +341,7 @@ class CoachSnapshot:
     minimap_jpeg_b64: Optional[str] = None
     hud: Optional[HUDSnapshot] = None
     guide: Optional[TacticalGuide] = None
+    enemy_flashes: List[EnemyFlashTimer] = field(default_factory=list)
     opening_plan: Optional[OpeningMatchupPlan] = None
     ai_advice: Optional[AITacticalAdvice] = None
 

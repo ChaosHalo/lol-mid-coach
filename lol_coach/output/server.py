@@ -87,6 +87,21 @@ class OverlayConfigRequest(BaseModel):
     banner_top_offset: Optional[int] = None
 
 
+class FlashMarkRequest(BaseModel):
+    role: str
+    cooldown_sec: float = 300.0
+    used_ago_sec: float = 0.0
+
+
+class FlashAdjustRequest(BaseModel):
+    role: str
+    delta_sec: float = -40.0
+
+
+class FlashClearRequest(BaseModel):
+    role: str
+
+
 class CoachRuntime:
     """Background execution engine coordinating capture, CV, decisions, and voice alerts."""
 
@@ -126,7 +141,11 @@ class CoachRuntime:
         )
         self.tracker = MinimapTracker(config.vision, icon_cache=self.icon_cache)
         self.voice = VoiceAlertEngine(config.voice)
-        self.overlay = Win32ScreenOverlay(config.overlay, config.capture.minimap_roi)
+        self.overlay = Win32ScreenOverlay(
+            config.overlay,
+            config.capture.minimap_roi,
+            on_flash_hotkey=self._on_flash_hotkey,
+        )
         self.dual_brain = DualBrainCoach(
             config.llm,
             monitor_index=config.capture.monitor_index,
@@ -376,6 +395,36 @@ class CoachRuntime:
             self.config.save(self.config_path)
             return {"ok": True, "overlay": self.config.overlay.__dict__}
 
+    def _on_flash_hotkey(self, role: str) -> None:
+        self.mark_enemy_flash(role)
+
+    def mark_enemy_flash(self, role: str, cooldown_sec: float = 300.0, used_ago_sec: float = 0.0) -> Dict[str, Any]:
+        item = self.coordinator.flash_tracker.mark_used(
+            role=role,
+            cooldown_sec=cooldown_sec,
+            used_ago_sec=used_ago_sec,
+        )
+        if item is not None:
+            from lol_coach.models import VoiceAlert
+            self.voice.enqueue(
+                VoiceAlert(
+                    category="flash_mark",
+                    priority=82,
+                    text=f"已记录敌方{item.role_zh}{item.zh_name}交闪",
+                    game_time=item.used_at or 0.0,
+                )
+            )
+            return {"ok": True, "timer": item.__dict__}
+        return {"ok": True, "timer": None}
+
+    def adjust_enemy_flash(self, role: str, delta_sec: float) -> Dict[str, Any]:
+        changed = self.coordinator.flash_tracker.adjust_cooldown(role, delta_sec)
+        return {"ok": changed}
+
+    def clear_enemy_flash(self, role: str) -> Dict[str, Any]:
+        cleared = self.coordinator.flash_tracker.clear_timer(role)
+        return {"ok": cleared}
+
     def update_hud_rois(
         self,
         ability_roi: MinimapROI,
@@ -473,6 +522,7 @@ class CoachRuntime:
             roam_bot=snap.roam_bot,
             fallback_frame=frame,
             hud=snap.hud,
+            enemy_flashes=snap.enemy_flashes,
         )
         return {
             "ok": not bool(advice.error),
@@ -760,6 +810,18 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
     @app.post("/api/overlay/config")
     async def overlay_config(req: OverlayConfigRequest) -> JSONResponse:
         return JSONResponse(runtime.update_overlay_config(req))
+
+    @app.post("/api/flash/mark")
+    async def flash_mark(req: FlashMarkRequest) -> JSONResponse:
+        return JSONResponse(runtime.mark_enemy_flash(req.role, req.cooldown_sec, req.used_ago_sec))
+
+    @app.post("/api/flash/adjust")
+    async def flash_adjust(req: FlashAdjustRequest) -> JSONResponse:
+        return JSONResponse(runtime.adjust_enemy_flash(req.role, req.delta_sec))
+
+    @app.post("/api/flash/clear")
+    async def flash_clear(req: FlashClearRequest) -> JSONResponse:
+        return JSONResponse(runtime.clear_enemy_flash(req.role))
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
