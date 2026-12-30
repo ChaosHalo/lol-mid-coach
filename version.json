@@ -1,6 +1,6 @@
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "runtime_version": 1,
   "build_date": "2026-12-31",
-  "notes": "新增3档更新策略：仅手动 / 定时检查提醒 / 定时检查+闲时自动静默更新（对局中自动推迟至打完后再重启）"
+  "notes": "升级 Gemini 默认模型为最新 gemini-3.5-flash-lite / gemini-3.5-flash，新增 secrets.local.json 密钥隔离与代理瞬断自动重试"
 }

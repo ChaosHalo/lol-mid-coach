@@ -1,11 +1,11 @@
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "新增3档更新策略：仅手动 / 定时检查提醒 / 定时检查+闲时自动静默更新（对局中自动推迟至打完后再重启）",
-  "zip_filename": "update_v0.2.1.zip",
-  "zip_size": 84729,
-  "sha256": "bb9db4d20d05b7f8315e1472db67eb073cb7ee07d0be5339d2037c1aff7eb0b0",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.2.1.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.2.1/LoL-Mid-Coach-v0.2.1-Portable.zip"
+  "changelog": "升级 Gemini 默认模型为最新 gemini-3.5-flash-lite / gemini-3.5-flash，新增 secrets.local.json 密钥隔离与代理瞬断自动重试",
+  "zip_filename": "update_v0.2.2.zip",
+  "zip_size": 85350,
+  "sha256": "27de257f8ec2cc50f2f256849f7d48f42001e93af4e49507330b5933f279b389",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.2.2.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.2.2/LoL-Mid-Coach-v0.2.2-Portable.zip"
 }

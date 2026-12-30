@@ -18,8 +18,8 @@ PROVIDER_PRESETS: Dict[str, Dict[str, Any]] = {
         "label": "Google Gemini（推荐 · 支持主画面视觉）",
         "protocol": "gemini",
         "default_base_url": "https://generativelanguage.googleapis.com/v1beta",
-        "default_model": "gemini-2.5-flash",
-        "suggested_models": ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"],
+        "default_model": "gemini-3.5-flash-lite",
+        "suggested_models": ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest", "gemini-3.1-pro-preview"],
         "supports_vision": True,
         "requires_key": True,
         "note": "原生 Gemini REST 接口，支持看主画面血蓝/兵线；如使用中转站可直接替换 Base URL。",
@@ -222,57 +222,68 @@ class LLMClient:
         # Bypass system proxy only for localhost Ollama / local gateways
         self._session.trust_env = not ("127.0.0.1" in base or "localhost" in base)
 
-        try:
-            if protocol == "gemini":
-                text = self._call_gemini_native(
-                    base=base,
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            try:
+                if protocol == "gemini":
+                    text = self._call_gemini_native(
+                        base=base,
+                        model=model,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        image_jpeg=image_jpeg if use_img else None,
+                        max_tokens=max_tokens,
+                    )
+                else:
+                    text = self._call_openai_compat(
+                        base=base,
+                        model=model,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        image_jpeg=image_jpeg if use_img else None,
+                        max_tokens=max_tokens,
+                    )
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                parsed = parse_json_from_text(text)
+                return LLMResponse(
+                    ok=True,
+                    text=text,
+                    parsed_json=parsed,
+                    latency_ms=latency_ms,
+                    provider=provider_id,
                     model=model,
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    image_jpeg=image_jpeg if use_img else None,
-                    max_tokens=max_tokens,
+                    used_screenshot=use_img,
                 )
-            else:
-                text = self._call_openai_compat(
-                    base=base,
+            except requests.HTTPError as exc:
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+                body = ""
+                if exc.response is not None:
+                    body = (exc.response.text or "")[:240]
+                return LLMResponse(
+                    ok=False,
+                    latency_ms=latency_ms,
+                    provider=provider_id,
                     model=model,
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    image_jpeg=image_jpeg if use_img else None,
-                    max_tokens=max_tokens,
+                    error=f"HTTP {exc.response.status_code if exc.response else ''}: {body or exc}",
                 )
-            latency_ms = int((time.perf_counter() - t0) * 1000)
-            parsed = parse_json_from_text(text)
-            return LLMResponse(
-                ok=True,
-                text=text,
-                parsed_json=parsed,
-                latency_ms=latency_ms,
-                provider=provider_id,
-                model=model,
-                used_screenshot=use_img,
-            )
-        except requests.HTTPError as exc:
-            latency_ms = int((time.perf_counter() - t0) * 1000)
-            body = ""
-            if exc.response is not None:
-                body = (exc.response.text or "")[:240]
-            return LLMResponse(
-                ok=False,
-                latency_ms=latency_ms,
-                provider=provider_id,
-                model=model,
-                error=f"HTTP {exc.response.status_code if exc.response else ''}: {body or exc}",
-            )
-        except Exception as exc:
-            latency_ms = int((time.perf_counter() - t0) * 1000)
-            return LLMResponse(
-                ok=False,
-                latency_ms=latency_ms,
-                provider=provider_id,
-                model=model,
-                error=str(exc),
-            )
+            except requests.RequestException as exc:
+                # Retry once on transient proxy SSL EOF / connection reset
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(0.35)
+                    continue
+            except Exception as exc:
+                last_exc = exc
+                break
+
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+        return LLMResponse(
+            ok=False,
+            latency_ms=latency_ms,
+            provider=provider_id,
+            model=model,
+            error=str(last_exc or "Unknown LLM error"),
+        )
 
     def _call_gemini_native(
         self,
@@ -302,7 +313,7 @@ class LLMClient:
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {
                 "temperature": 0.25,
-                "maxOutputTokens": max_tokens,
+                "maxOutputTokens": max(max_tokens, 600),
                 "responseMimeType": "application/json",
             },
         }
@@ -317,7 +328,10 @@ class LLMClient:
         if not candidates:
             raise RuntimeError(f"Gemini 未返回候选内容: {str(data)[:200]}")
         out_parts = (candidates[0].get("content") or {}).get("parts") or []
-        return "".join(str(p.get("text", "")) for p in out_parts).strip()
+        # Skip internal thought parts if returned by thinking-capable Gemini 3.x models
+        answer_parts = [p for p in out_parts if not p.get("thought")]
+        chosen = answer_parts or out_parts
+        return "".join(str(p.get("text", "")) for p in chosen).strip()
 
     def _call_openai_compat(
         self,

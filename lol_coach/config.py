@@ -100,7 +100,7 @@ class LLMConfig:
     provider: str = "gemini"  # gemini | qwen | deepseek | zhipu | doubao | openai | ollama | custom
     api_key: str = ""
     base_url: str = "https://generativelanguage.googleapis.com/v1beta"
-    model: str = "gemini-2.5-flash"
+    model: str = "gemini-3.5-flash-lite"
     send_screenshot: bool = True         # Send compressed main-screen crop to vision models
     opening_plan_enabled: bool = True    # Generate 1x 0:00 matchup playbook per match
     auto_interval_sec: float = 35.0      # Periodic slow-brain analysis (0 = manual button only)
@@ -150,14 +150,37 @@ class AppConfig:
 
     @classmethod
     def load(cls, path: Path) -> "AppConfig":
-        if not path.exists():
-            return cls()
-        data = json.loads(path.read_text(encoding="utf-8"))
-        return cls.from_dict(data)
+        cfg = cls()
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            cfg = cls.from_dict(data)
+        # Load local-only API key from git-ignored secrets.local.json next to config.json
+        secrets_path = path.parent / "secrets.local.json"
+        if secrets_path.exists():
+            try:
+                sec = json.loads(secrets_path.read_text(encoding="utf-8"))
+                if isinstance(sec, dict) and sec.get("llm_api_key") and not cfg.llm.api_key:
+                    cfg.llm.api_key = str(sec["llm_api_key"])
+            except Exception:
+                pass
+        return cfg
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        raw = self.to_dict()
+        # Keep config.json 100% secret-free (safe even if tracked in Git); persist key only in secrets.local.json
+        api_key = str((raw.get("llm") or {}).get("api_key") or "").strip()
+        if "llm" in raw:
+            raw["llm"]["api_key"] = ""
         path.write_text(
-            json.dumps(self.to_dict(), ensure_ascii=False, indent=2),
+            json.dumps(raw, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        secrets_path = path.parent / "secrets.local.json"
+        if api_key:
+            secrets_path.write_text(
+                json.dumps({"llm_api_key": api_key}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        elif secrets_path.exists():
+            secrets_path.write_text(json.dumps({"llm_api_key": ""}, indent=2), encoding="utf-8")

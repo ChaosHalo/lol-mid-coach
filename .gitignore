@@ -11,3 +11,4 @@ app.new/
 app.bak/
 .pending_update
 .just_updated
+secrets.local.json

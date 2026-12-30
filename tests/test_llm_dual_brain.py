@@ -183,3 +183,20 @@ def test_dual_brain_opening_bias_and_manual_analysis_voice_hook() -> None:
     assert advice.wave_action == "推线游走"
     assert advice.confidence == 91
     assert len(spoken) == 1 and "跳大抓下" in spoken[0].text
+
+
+def test_secrets_isolated_from_config_json(tmp_path) -> None:
+    cfg = AppConfig()
+    cfg.llm.api_key = "SUPER-SECRET-KEY-9999"
+    cfg_path = tmp_path / "config.json"
+    cfg.save(cfg_path)
+
+    # config.json itself must NOT contain the raw secret!
+    raw_cfg_text = cfg_path.read_text(encoding="utf-8")
+    assert "SUPER-SECRET-KEY-9999" not in raw_cfg_text
+    assert (tmp_path / "secrets.local.json").exists()
+
+    # Loading config.json automatically restores the secret from secrets.local.json
+    reloaded = AppConfig.load(cfg_path)
+    assert reloaded.llm.api_key == "SUPER-SECRET-KEY-9999"
+
