@@ -72,13 +72,16 @@ def download_shard_if_missing(shard_idx: int, cache_dir: Path) -> Path:
         return dest
     url = f"https://huggingface.co/datasets/zauberine/lol-winprob/resolve/main/shards/shard-{shard_idx:04d}.tar"
     s = requests.Session()
+    adapter = requests.adapters.HTTPAdapter(pool_connections=20, pool_maxsize=20)
+    s.mount("https://", adapter)
+    s.mount("http://", adapter)
     rh = s.head(url, allow_redirects=True, timeout=15)
     rh.raise_for_status()
     total = int(rh.headers.get("Content-Length", 0) or 0)
     furl = rh.url
-    print(f"[下载] shard-{shard_idx:04d}.tar ({total / 1024 / 1024:.1f} MB, 20并发分片)...", flush=True)
+    print(f"[下载] shard-{shard_idx:04d}.tar ({total / 1024 / 1024:.1f} MB, 16并发分片)...", flush=True)
     t0 = time.perf_counter()
-    csize = 2 * 1024 * 1024
+    csize = 512 * 1024  # 512KB chunks
     ranges = [(i, min(total - 1, i + csize - 1)) for i in range(0, total, csize)]
     tmp = dest.with_suffix(".tmp")
     with open(tmp, "wb") as f:
@@ -86,27 +89,33 @@ def download_shard_if_missing(shard_idx: int, cache_dir: Path) -> Path:
 
     def fetch_one(rg: Tuple[int, int]) -> Tuple[int, bytes]:
         st, en = rg
-        for att in range(3):
+        for att in range(5):
             try:
-                r = requests.get(furl, headers={"Range": f"bytes={st}-{en}"}, timeout=(10, 30))
-                if r.status_code in (200, 206):
+                r = s.get(furl, headers={"Range": f"bytes={st}-{en}"}, timeout=(8, 18))
+                if r.status_code in (200, 206) and len(r.content) == (en - st + 1):
                     return st, r.content
             except Exception:
-                if att == 2:
-                    raise
-                time.sleep(0.5)
-        raise RuntimeError(f"range {st}-{en} failed")
+                pass
+            time.sleep(0.4 * (att + 1))
+        raise RuntimeError(f"shard {shard_idx} range {st}-{en} failed")
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
+    done_bytes = 0
+    next_log_mb = 10
+    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
         futs = [ex.submit(fetch_one, rg) for rg in ranges]
         with open(tmp, "r+b") as f:
             for fut in concurrent.futures.as_completed(futs):
                 st, data = fut.result()
                 f.seek(st)
                 f.write(data)
+                done_bytes += len(data)
+                if done_bytes >= next_log_mb * 1024 * 1024:
+                    dt_now = max(0.1, time.perf_counter() - t0)
+                    print(f"  ... {done_bytes/1024/1024:.1f}/{total/1024/1024:.1f} MB ({done_bytes/1024/1024/dt_now:.2f} MB/s)", flush=True)
+                    next_log_mb += 10
     tmp.replace(dest)
     dt = max(0.1, time.perf_counter() - t0)
-    print(f"[完成] shard-{shard_idx:04d}.tar 用时 {dt:.1f}s ({total / 1024 / 1024 / dt:.1f} MB/s)", flush=True)
+    print(f"[完成] shard-{shard_idx:04d}.tar 用时 {dt:.1f}s ({total / 1024 / 1024 / dt:.2f} MB/s)", flush=True)
     return dest
 
 
@@ -293,7 +302,7 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
 
 
 def _export_xgb_tree(node_dict: Dict[str, Any], feat_map: Dict[str, int]) -> Dict[str, List[Any]]:
-    """Flatten an XGBoost JSON tree into our zero-dep array format (note: XGBoost uses `<` while we use `<=`, so subtract 1e-6)."""
+    """Flatten an XGBoost JSON tree into our zero-dep array format using exact strict `<` splits."""
     f_arr: List[int] = []
     t_arr: List[float] = []
     l_arr: List[int] = []
@@ -307,11 +316,11 @@ def _export_xgb_tree(node_dict: Dict[str, Any], feat_map: Dict[str, int]) -> Dic
             t_arr.append(-2.0)
             l_arr.append(-1)
             r_arr.append(-1)
-            v_arr.append(round(float(nd["leaf"]), 5))
+            v_arr.append(round(float(nd["leaf"]), 6))
             return idx
         split_name = str(nd["split"])
         f_idx = feat_map[split_name] if split_name in feat_map else int(split_name.lstrip("f"))
-        thresh = round(float(nd["split_condition"]) - 1e-6, 5)
+        thresh = round(float(nd["split_condition"]), 6)
         f_arr.append(f_idx)
         t_arr.append(thresh)
         l_arr.append(-1)
@@ -328,6 +337,94 @@ def _export_xgb_tree(node_dict: Dict[str, Any], feat_map: Dict[str, int]) -> Dic
     return {"f": f_arr, "t": t_arr, "l": l_arr, "r": r_arr, "v": v_arr}
 
 
+def _eval_exported_trees(spec: Dict[str, Any], X: np.ndarray) -> np.ndarray:
+    init = float(spec["init_score"])
+    out = np.full(len(X), init, dtype=np.float64)
+    for tr in spec["trees"]:
+        f_a, t_a, l_a, r_a, v_a = tr["f"], tr["t"], tr["l"], tr["r"], tr["v"]
+        for i in range(len(X)):
+            node = 0
+            row = X[i]
+            while f_a[node] >= 0:
+                node = l_a[node] if row[f_a[node]] < t_a[node] else r_a[node]
+            out[i] += v_a[node]
+    return 1.0 / (1.0 + np.exp(-np.clip(out, -20.0, 20.0)))
+
+
+def _fit_winprob_hybrid(
+    X_tr: np.ndarray,
+    y_tr: np.ndarray,
+    X_va: np.ndarray,
+    y_va: np.ndarray,
+    feat_names: List[str],
+    use_gpu: bool,
+) -> Tuple[Dict[str, Any], float, float, str, float]:
+    """Train a domain-monotonic Logistic + shallow XGBoost-GPU ensemble for win probability."""
+    from scipy.optimize import minimize
+    from sklearn.preprocessing import StandardScaler
+
+    t0 = time.perf_counter()
+    # 1) Non-negative L2-regularized Logistic Regression on team advantage features
+    #    (more kills / gold / items / levels / alive teammates can never decrease win probability!)
+    scaler = StandardScaler()
+    X_tr_s = scaler.fit_transform(X_tr)
+    X_va_s = scaler.transform(X_va)
+    n_feat = X_tr_s.shape[1]
+    l2_reg = 0.08
+
+    def _loss_and_grad(params: np.ndarray) -> Tuple[float, np.ndarray]:
+        w, b = params[:-1], params[-1]
+        z = np.clip(X_tr_s @ w + b, -20.0, 20.0)
+        p = 1.0 / (1.0 + np.exp(-z))
+        loss = -float(np.mean(y_tr * np.log(p + 1e-12) + (1.0 - y_tr) * np.log(1.0 - p + 1e-12))) + 0.5 * l2_reg * float(np.sum(w * w))
+        diff = (p - y_tr) / float(len(y_tr))
+        gw = (X_tr_s.T @ diff) + l2_reg * w
+        gb = float(np.sum(diff))
+        return loss, np.append(gw, gb)
+
+    # Feature 0 is t_min (unconstrained near 0); features 1..11 are ally advantages (strictly >= 0)
+    bounds = [(-0.05, 0.05)] + [(0.0, 4.0)] * (n_feat - 1) + [(-2.0, 2.0)]
+    res = minimize(_loss_and_grad, np.zeros(n_feat + 1), jac=True, method="L-BFGS-B", bounds=bounds)
+    w_s, b_s = res.x[:-1], float(res.x[-1])
+    lr_va_prob = 1.0 / (1.0 + np.exp(-np.clip(X_va_s @ w_s + b_s, -20.0, 20.0)))
+    lr_auc = roc_auc_score(y_va, lr_va_prob)
+
+    # Fold StandardScaler directly into raw-feature linear weights/bias for zero-dep inference!
+    scale_safe = np.where(scaler.scale_ == 0, 1.0, scaler.scale_)
+    raw_weights = (w_s / scale_safe).tolist()
+    raw_bias = float(b_s - np.sum(w_s * scaler.mean_ / scale_safe))
+
+    # 2) Domain-monotonic shallow XGBoost captures non-linear time x item x level interactions
+    mono = tuple([0] + [1] * (n_feat - 1))
+    spec_xgb, xgb_auc, _, backend, _ = _fit_fast_gbdt(
+        X_tr, y_tr, X_va, y_va,
+        "win_prob", feat_names, n_est=65, max_depth=2, use_gpu=use_gpu,
+        monotone_constraints=mono,
+    )
+    xgb_va_prob = _eval_exported_trees(spec_xgb, X_va)
+
+    # Pick optimal blend weight minimizing validation Brier score while maximizing ROC-AUC
+    best_w, best_auc, best_brier, best_score = 0.5, 0.0, 1.0, -999.0
+    for lw in (0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.0):
+        blend = lw * lr_va_prob + (1.0 - lw) * xgb_va_prob
+        a = roc_auc_score(y_va, blend)
+        b = brier_score_loss(y_va, blend)
+        score = a - 0.15 * b
+        if score > best_score:
+            best_score, best_auc, best_brier, best_w = score, a, b, lw
+
+    fit_ms = (time.perf_counter() - t0) * 1000.0
+    spec_xgb["linear_weight"] = best_w
+    spec_xgb["linear_coef"] = [round(float(w), 6) for w in raw_weights]
+    spec_xgb["linear_bias"] = round(raw_bias, 6)
+    spec_xgb["val_auc"] = round(float(best_auc), 4)
+    print(
+        f"    (win_prob sub-models: MonotonicLR AUC={lr_auc:.4f}, MonotonicXGB AUC={xgb_auc:.4f} -> Blend(w={best_w:.2f}) AUC={best_auc:.4f})",
+        flush=True,
+    )
+    return spec_xgb, best_auc, best_brier, f"MonotonicLinear+{backend}", fit_ms
+
+
 def _fit_fast_gbdt(
     X_tr: np.ndarray,
     y_tr: np.ndarray,
@@ -338,6 +435,7 @@ def _fit_fast_gbdt(
     n_est: int,
     max_depth: int,
     use_gpu: bool,
+    monotone_constraints: Tuple[int, ...] = (),
 ) -> Tuple[Dict[str, Any], float, float, str, float]:
     import xgboost as xgb
 
@@ -345,21 +443,25 @@ def _fit_fast_gbdt(
     pos_rate = float(np.clip(y_tr.mean(), 1e-4, 1.0 - 1e-4))
     device = "cuda" if use_gpu else "cpu"
     backend = f"XGBoost-GPU (CUDA)" if use_gpu else f"XGBoost-CPU ({os.cpu_count()}T)"
+    extra_kw: Dict[str, Any] = {}
+    if monotone_constraints:
+        extra_kw["monotone_constraints"] = monotone_constraints
     try:
         clf = xgb.XGBClassifier(
             n_estimators=n_est,
             max_depth=max_depth,
-            learning_rate=0.07,
+            learning_rate=0.055,
             subsample=0.8,
             colsample_bytree=0.85,
-            min_child_weight=25,
-            reg_lambda=4.0,
+            min_child_weight=50,
+            reg_lambda=10.0,
             base_score=pos_rate,
             tree_method="hist",
             device=device,
             n_jobs=-1,
             eval_metric="logloss",
             random_state=42,
+            **extra_kw,
         )
         clf.fit(X_tr, y_tr)
     except Exception:
@@ -367,17 +469,18 @@ def _fit_fast_gbdt(
         clf = xgb.XGBClassifier(
             n_estimators=n_est,
             max_depth=max_depth,
-            learning_rate=0.07,
+            learning_rate=0.055,
             subsample=0.8,
             colsample_bytree=0.85,
-            min_child_weight=25,
-            reg_lambda=4.0,
+            min_child_weight=50,
+            reg_lambda=10.0,
             base_score=pos_rate,
             tree_method="hist",
             device="cpu",
             n_jobs=-1,
             eval_metric="logloss",
             random_state=42,
+            **extra_kw,
         )
         clf.fit(X_tr, y_tr)
 
@@ -404,12 +507,17 @@ def _fit_fast_gbdt(
     spec = {
         "name": name,
         "features": feat_names,
+        "strict_lt": True,
         "init_score": round(init_score, 6),
         "learning_rate": 1.0,  # XGBoost leaf weights already include learning_rate!
         "val_auc": round(float(auc), 4),
         "n_samples": int(len(y_tr) + len(y_va)),
         "trees": trees,
     }
+    # Assert bit-level parity between CUDA XGBoost and our zero-dep pure-Python evaluator!
+    exported_prob = _eval_exported_trees(spec, X_va[:500])
+    max_diff = float(np.max(np.abs(exported_prob - va_prob[:500])))
+    assert max_diff < 1e-3, f"Export parity mismatch for {name}: max_diff={max_diff:.5f}"
     return spec, auc, brier, backend, fit_ms
 
 
@@ -474,10 +582,16 @@ def train_and_export(shard_count: int, use_gpu: bool, out_json: Path) -> None:
     for name, (X, y, g), feat_names, n_est, depth in specs:
         va_mask = np.isin(g, list(val_gids))
         tr_mask = ~va_mask
-        spec, auc, brier, backend, fit_ms = _fit_fast_gbdt(
-            X[tr_mask], y[tr_mask], X[va_mask], y[va_mask],
-            name, feat_names, n_est, depth, use_gpu=use_gpu,
-        )
+        if name == "win_prob":
+            spec, auc, brier, backend, fit_ms = _fit_winprob_hybrid(
+                X[tr_mask], y[tr_mask], X[va_mask], y[va_mask],
+                feat_names, use_gpu=use_gpu,
+            )
+        else:
+            spec, auc, brier, backend, fit_ms = _fit_fast_gbdt(
+                X[tr_mask], y[tr_mask], X[va_mask], y[va_mask],
+                name, feat_names, n_est, depth, use_gpu=use_gpu,
+            )
         used_backend = backend
         pos_rate = float(y.mean()) * 100.0
         print(

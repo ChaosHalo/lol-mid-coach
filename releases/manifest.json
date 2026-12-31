@@ -1,11 +1,11 @@
 {
-  "version": "0.8.0",
+  "version": "0.9.0",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "v0.8.0: 三引擎融合大升级！接入 YOLOv11-ONNX (170英雄10人约束小地图检测, 7.4ms纯CPU)、RTX4070加速训练的2026 Patch 16职业赛GBDT概率模型(胜率预测/被抓风险/抓边成功率)、以及克烈/加里奥/潘森专属中单对位知识库RAG",
-  "zip_filename": "update_v0.8.0.zip",
-  "zip_size": 163540,
-  "sha256": "775a10337285797772b7ed4b31c071175c74157029b813b40f3d79703b5ddcac",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.8.0.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.8.0/LoL-Mid-Coach-v0.8.0-Portable.zip"
+  "changelog": "v0.9.0: 1) 修复XGBoost二值特征导出精度问题并升级为单调线性+XGBoost-GPU融合引擎，实时胜率ROC-AUC跃升至0.9043（超越基线且Brier降至0.1386），被抓预警融合权重提至55%（Top15%命中率26.3%/2.80x），抓边融合权重提至45%（Top15%命中率10.8%/1.78x）；2) 新增实战预警自动验真引擎（LiveAccuracyAuditor）与面板体检卡，自动追踪25s防抓命中/漏报、35s抓边兑现率与AI事实合规率；3) 升级离线A/B基准脚本与RTX 4070高速重训管线。",
+  "zip_filename": "update_v0.9.0.zip",
+  "zip_size": 167888,
+  "sha256": "2878fc874b685b8eebe2920c3a04e3adc3de01fe39a83562332a335593c57837",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.9.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.9.0/LoL-Mid-Coach-v0.9.0-Portable.zip"
 }

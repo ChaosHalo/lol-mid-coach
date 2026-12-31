@@ -394,6 +394,25 @@ class TabScoreboardSnapshot:
 
 
 @dataclass
+class AccuracyAuditSnapshot:
+    gank_total: int = 0
+    gank_hits: int = 0
+    gank_pending: int = 0
+    gank_missed: int = 0
+    gank_precision_pct: Optional[float] = None
+    roam_total: int = 0
+    roam_hits: int = 0
+    roam_pending: int = 0
+    roam_hit_rate_pct: Optional[float] = None
+    ai_total: int = 0
+    ai_factual_ok: int = 0
+    ai_factual_pct: Optional[float] = None
+    ai_avg_conf: float = 0.0
+    ai_avg_ms: int = 0
+    recent_events: List[Dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
 class CoachSnapshot:
     timestamp: float
     game_state: GameState
@@ -416,6 +435,7 @@ class CoachSnapshot:
     ml_model_meta: Optional[Dict[str, Any]] = None
     yolo_active: bool = False
     matchup_guide: Optional[Dict[str, Any]] = None
+    accuracy_audit: Optional[AccuracyAuditSnapshot] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

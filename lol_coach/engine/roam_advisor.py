@@ -260,7 +260,7 @@ def _evaluate_lane(
     elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and lane == "TOP":
         score += 8.0
 
-    # Calibrate subtly with Pro-Esports GBDT Roam Kill model (bounded ±8 pts)
+    # Calibrate with Pro-Esports GBDT Roam Kill model (45% fusion, bounded ±18 pts)
     pro_ml = get_pro_ml_models()
     if pro_ml.loaded and game_state.game_time >= 180.0:
         ml_roam = pro_ml.predict_roam_success(
@@ -274,7 +274,7 @@ def _evaluate_lane(
             enemy_flashes=enemy_flashes,
         )
         if ml_roam is not None:
-            delta = max(-8.0, min(8.0, (ml_roam - score) * 0.22))
+            delta = max(-18.0, min(18.0, (ml_roam - score) * 0.45))
             score += delta
 
     final_score = round(max(0.0, min(100.0, score)), 1)

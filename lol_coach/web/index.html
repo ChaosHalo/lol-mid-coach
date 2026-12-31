@@ -670,6 +670,33 @@
       </div>
 
       <div class="card">
+        <h2>
+          <span>实战预警自动验真 &amp; 准确率体检</span>
+          <span id="auditSummaryTag" style="font-size:11px;color:var(--green);">自动事后核验中</span>
+        </h2>
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-bottom:8px;text-align:center;">
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:8px;padding:6px 4px;">
+            <div style="font-size:11px;color:var(--muted);">防抓预警命中率</div>
+            <div id="auditGankRate" style="font-size:18px;font-weight:800;color:var(--accent);margin:2px 0;">--</div>
+            <div id="auditGankSub" style="font-size:10px;color:var(--muted);">待验真 0 · 漏报 0</div>
+          </div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:8px;padding:6px 4px;">
+            <div style="font-size:11px;color:var(--muted);">抓边推荐兑现率</div>
+            <div id="auditRoamRate" style="font-size:18px;font-weight:800;color:var(--green);margin:2px 0;">--</div>
+            <div id="auditRoamSub" style="font-size:10px;color:var(--muted);">待验真 0</div>
+          </div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:8px;padding:6px 4px;">
+            <div style="font-size:11px;color:var(--muted);">AI 事实合规率</div>
+            <div id="auditAiRate" style="font-size:18px;font-weight:800;color:#c4b5fd;margin:2px 0;">--</div>
+            <div id="auditAiSub" style="font-size:10px;color:var(--muted);">均值 --% · --ms</div>
+          </div>
+        </div>
+        <div class="alerts-log" id="auditEventsList" style="max-height:135px;">
+          <div class="alert-item" style="color:var(--muted);">发出高危防抓或抓边推荐后，25~35 秒自动对照实时结果核验命中率...</div>
+        </div>
+      </div>
+
+      <div class="card">
         <h2><span>决策与语音播报日志</span></h2>
         <div class="alerts-log" id="alertsLog">
           <div class="alert-item">等待首条决策提示...</div>
@@ -1946,6 +1973,45 @@
         }
         return `<tr><td><strong>${c.zh_name}</strong></td><td>${roleZh[c.role] || c.role}</td><td>${st}</td><td>${c.zone}</td></tr>`;
       }).join('');
+
+      // Live Post-Alert Accuracy Auditor card
+      if (snap.accuracy_audit) {
+        const au = snap.accuracy_audit;
+        document.getElementById('auditGankRate').textContent =
+          au.gank_precision_pct !== null && au.gank_precision_pct !== undefined
+            ? `${au.gank_precision_pct.toFixed(0)}% (${au.gank_hits}/${au.gank_total})`
+            : '--';
+        document.getElementById('auditGankSub').textContent =
+          `待验真 ${au.gank_pending || 0} · 漏报 ${au.gank_missed || 0}`;
+
+        document.getElementById('auditRoamRate').textContent =
+          au.roam_hit_rate_pct !== null && au.roam_hit_rate_pct !== undefined
+            ? `${au.roam_hit_rate_pct.toFixed(0)}% (${au.roam_hits}/${au.roam_total})`
+            : '--';
+        document.getElementById('auditRoamSub').textContent =
+          `待验真 ${au.roam_pending || 0}`;
+
+        document.getElementById('auditAiRate').textContent =
+          au.ai_factual_pct !== null && au.ai_factual_pct !== undefined
+            ? `${au.ai_factual_pct.toFixed(0)}% (${au.ai_factual_ok}/${au.ai_total})`
+            : '--';
+        document.getElementById('auditAiSub').textContent =
+          au.ai_total > 0 ? `均置信 ${au.ai_avg_conf}% · ${au.ai_avg_ms}ms` : '等待 AI 响应';
+
+        const evs = au.recent_events || [];
+        if (evs.length > 0) {
+          document.getElementById('auditEventsList').innerHTML = evs.slice(0, 8).map(e => {
+            const ok = e.outcome === 'HIT';
+            const badge = ok
+              ? '<span style="color:#4ade80;font-weight:700;">✅ 命中</span>'
+              : '<span style="color:#fb923c;font-weight:700;">○ 未兑现</span>';
+            return `<div class="alert-item"><span class="alert-time">[${fmtTime(e.game_time)}]</span>${e.label} → ${badge}：${e.detail}</div>`;
+          }).join('');
+        } else {
+          document.getElementById('auditEventsList').innerHTML =
+            '<div class="alert-item" style="color:var(--muted);">发出高危防抓或抓边推荐后，25~35 秒自动对照实时结果核验命中率...</div>';
+        }
+      }
 
       // Alerts Log & optional browser SpeechSynthesis
       const logs = snap.alerts_log || [];

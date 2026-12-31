@@ -10,6 +10,7 @@ import numpy as np
 
 from lol_coach.config import AppConfig
 from lol_coach.data.matchups import get_matchup_guide
+from lol_coach.engine.accuracy_auditor import LiveAccuracyAuditor
 from lol_coach.engine.flash_tracker import ROLE_ORDER, ROLE_ZH, EnemyFlashTracker
 from lol_coach.engine.gank_model import evaluate_gank_risk
 from lol_coach.engine.pro_ml_model import get_pro_ml_models
@@ -105,6 +106,7 @@ class CoachCoordinator:
         self.hud_scanner = hud_scanner or HUDScanner()
         self.flash_tracker = flash_tracker or EnemyFlashTracker()
         self.guide_stabilizer = TacticalGuideStabilizer()
+        self.accuracy_auditor = LiveAccuracyAuditor()
         self._alerts_log: Deque[Dict[str, Any]] = deque(maxlen=25)
         self._last_gank_level: str = "LOW"
         self._last_wave_key: str = ""
@@ -120,6 +122,7 @@ class CoachCoordinator:
         self.hud_scanner.reset()
         self.flash_tracker.reset()
         self.guide_stabilizer.reset()
+        self.accuracy_auditor.reset()
         if self.dual_brain is not None:
             self.dual_brain.reset_match()
 
@@ -252,6 +255,15 @@ class CoachCoordinator:
         enemy_mid = game_state.get_by_role(enemy_team, "MIDDLE")
         mg = get_matchup_guide(ally_mid.champ_id, enemy_mid.champ_id) if (ally_mid and enemy_mid) else None
 
+        audit_snap = self.accuracy_auditor.update(
+            game_state=game_state,
+            minimap=minimap_snap,
+            gank=gank,
+            best_roam=best_roam,
+            hud=hud_snap,
+            ai_advice=ai_advice,
+        )
+
         snapshot = CoachSnapshot(
             timestamp=time.time(),
             game_state=game_state,
@@ -274,6 +286,7 @@ class CoachCoordinator:
             ml_model_meta=ml_meta,
             yolo_active=bool(getattr(self.tracker, "yolo_active", False)),
             matchup_guide=mg.to_dict() if mg is not None else None,
+            accuracy_audit=audit_snap,
         )
         return snapshot, alerts
 

@@ -23,7 +23,7 @@ def _sigmoid(x: float) -> float:
 
 
 class _CompactGBDT:
-    """Zero-dependency pure-Python binary GBDT evaluator exported from scikit-learn."""
+    """Zero-dependency pure-Python binary GBDT (+ optional calibrated linear blend) evaluator."""
 
     def __init__(self, spec: Dict[str, Any]) -> None:
         self.name: str = str(spec.get("name", ""))
@@ -32,12 +32,16 @@ class _CompactGBDT:
         self.learning_rate: float = float(spec.get("learning_rate", 0.1))
         self.val_auc: float = float(spec.get("val_auc", 0.0))
         self.n_samples: int = int(spec.get("n_samples", 0))
-        # Each tree: {"f": [...], "t": [...], "l": [...], "r": [...], "v": [...]}
         self.trees: List[Dict[str, List[Any]]] = list(spec.get("trees") or [])
+        self.strict_lt: bool = bool(spec.get("strict_lt", False))
+        self.linear_weight: float = float(spec.get("linear_weight", 0.0))
+        self.linear_coef: List[float] = [float(x) for x in (spec.get("linear_coef") or [])]
+        self.linear_bias: float = float(spec.get("linear_bias", 0.0))
 
     def predict_proba(self, feat_vec: Sequence[float]) -> float:
         score = self.init_score
         lr = self.learning_rate
+        strict_lt = self.strict_lt
         for tree in self.trees:
             f_arr = tree["f"]
             t_arr = tree["t"]
@@ -45,13 +49,25 @@ class _CompactGBDT:
             r_arr = tree["r"]
             v_arr = tree["v"]
             node = 0
-            while f_arr[node] >= 0:
-                if feat_vec[f_arr[node]] <= t_arr[node]:
-                    node = l_arr[node]
-                else:
-                    node = r_arr[node]
+            if strict_lt:
+                while f_arr[node] >= 0:
+                    if feat_vec[f_arr[node]] < t_arr[node]:
+                        node = l_arr[node]
+                    else:
+                        node = r_arr[node]
+            else:
+                while f_arr[node] >= 0:
+                    if feat_vec[f_arr[node]] <= t_arr[node]:
+                        node = l_arr[node]
+                    else:
+                        node = r_arr[node]
             score += lr * v_arr[node]
-        return _sigmoid(score)
+        tree_prob = _sigmoid(score)
+        if self.linear_weight > 0.0 and len(self.linear_coef) == len(feat_vec):
+            lin_logit = self.linear_bias + sum(w * x for w, x in zip(self.linear_coef, feat_vec))
+            lin_prob = _sigmoid(lin_logit)
+            return self.linear_weight * lin_prob + (1.0 - self.linear_weight) * tree_prob
+        return tree_prob
 
 
 class ProEsportsMLModels:

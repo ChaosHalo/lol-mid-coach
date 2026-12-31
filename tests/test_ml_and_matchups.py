@@ -122,3 +122,64 @@ def test_yolo_ring_team_classification_and_optional_onnx_runtime() -> None:
         # If exported yolo11n-minimap.onnx is present, verify live CPU forward pass works cleanly
         res = det.detect_champions(img)
         assert isinstance(res, list)
+
+
+def test_live_accuracy_auditor_verifies_gank_roam_missed_and_ai_compliance() -> None:
+    from lol_coach.engine.accuracy_auditor import LiveAccuracyAuditor
+    from lol_coach.models import (
+        AITacticalAdvice,
+        GankAssessment,
+        MinimapSnapshot,
+        RoamOpportunity,
+        TrackedChampion,
+    )
+
+    aud = LiveAccuracyAuditor()
+    base_payload = {
+        "gameData": {"gameTime": 300.0},
+        "activePlayer": {"riotId": "Me#1", "level": 5, "abilities": {"Q": {"abilityLevel": 3}, "R": {"abilityLevel": 0}}},
+        "allPlayers": [
+            {"riotId": "Me#1", "rawChampionName": "game_character_displayname_Kled", "team": "ORDER", "position": "MIDDLE", "level": 5, "scores": {"kills": 0, "deaths": 0, "assists": 0}},
+            {"riotId": "JG#1", "rawChampionName": "game_character_displayname_LeeSin", "team": "CHAOS", "position": "JUNGLE", "level": 5, "scores": {"kills": 0, "deaths": 0, "assists": 0}},
+            {"riotId": "Bot#1", "rawChampionName": "game_character_displayname_Lucian", "team": "CHAOS", "position": "BOTTOM", "level": 5, "scores": {"kills": 0, "deaths": 0, "assists": 0}},
+        ],
+        "events": {"Events": []},
+    }
+    gs0 = LiveClientAPIClient.parse_allgamedata(base_payload)
+    mm_clear = MinimapSnapshot(game_time=300.0, champions={"Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50)})
+    gk_high = GankAssessment(probability=78.0, level="CRITICAL", lean_side="BOT", lean_label="靠下", primary_threat="盲僧")
+    roam_bot = RoamOpportunity(lane="BOT", lane_zh="下路", score=74.0, recommended=True, enemy_overextended=True, ally_jg_nearby=True)
+    ai_ok = AITacticalAdvice(game_time=300.0, priority_call="稳健控线防盲僧抓中", confidence=88, latency_ms=1200)
+    ai_bad_ult = AITacticalAdvice(game_time=305.0, priority_call="直接开大冲下路", confidence=70, latency_ms=1500)
+
+    # Tick 1 (t=300): opens 1 pending gank ticket + 1 pending roam ticket + audits compliant AI call
+    s1 = aud.update(gs0, mm_clear, gk_high, roam_bot, ai_advice=ai_ok)
+    assert s1.gank_pending == 1
+    assert s1.roam_pending == 1
+    assert s1.ai_total == 1 and s1.ai_factual_ok == 1
+
+    # Tick 2 (t=312): Enemy JG actually appears near Mid (dist=0.10) AND enemy Bot dies -> BOTH hit!
+    base_payload["gameData"]["gameTime"] = 312.0
+    base_payload["allPlayers"][2]["scores"]["deaths"] = 1
+    gs1 = LiveClientAPIClient.parse_allgamedata(base_payload)
+    mm_gank = MinimapSnapshot(
+        game_time=312.0,
+        champions={
+            "Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=True, x=0.45, y=0.42),
+        },
+    )
+    gk_low = GankAssessment(probability=18.0, level="LOW", lean_side="CENTER", lean_label="中线", primary_threat=None)
+    s2 = aud.update(gs1, mm_gank, gk_low, None, ai_advice=ai_bad_ult)
+    assert s2.gank_hits == 1 and s2.gank_total == 1 and s2.gank_precision_pct == 100.0
+    assert s2.roam_hits == 1 and s2.roam_total == 1 and s2.roam_hit_rate_pct == 100.0
+    # Unlearned R hallucination detected -> 1 of 2 AI calls compliant (50%)
+    assert s2.ai_total == 2 and s2.ai_factual_ok == 1 and s2.ai_factual_pct == 50.0
+    assert len(s2.recent_events) >= 3
+
+    # Tick 3 (t=335): Mid dies while recent 15s risk was LOW -> counted as 1 missed gank!
+    base_payload["gameData"]["gameTime"] = 335.0
+    base_payload["allPlayers"][0]["scores"]["deaths"] = 1
+    gs2 = LiveClientAPIClient.parse_allgamedata(base_payload)
+    s3 = aud.update(gs2, mm_clear, gk_low, None)
+    assert s3.gank_missed == 1
