@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -16,6 +17,7 @@ from lol_coach.models import (
     PlayerInfo,
     TrackedChampion,
 )
+from lol_coach.vision.yolo_minimap import YOLOMinimapDetector
 
 
 def classify_zone(x: float, y: float, ally_team: str = "ORDER") -> str:
@@ -94,12 +96,20 @@ class MinimapTracker:
         self,
         config: VisionConfig,
         icon_cache: Optional[DataDragonIconCache] = None,
+        yolo_model_path: Optional[Path] = None,
+        auto_download_yolo: bool = False,
     ) -> None:
         self.config = config
         self.icon_cache = icon_cache
         self._templates: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
         self._tracks: Dict[str, TrackedChampion] = {}
         self._loaded_match_champs: set = set()
+        self._yolo: Optional[YOLOMinimapDetector] = (
+            YOLOMinimapDetector(model_path=yolo_model_path, auto_download=auto_download_yolo)
+            if config.use_yolo_minimap
+            else None
+        )
+        self.yolo_active: bool = bool(self._yolo and self._yolo.ready)
 
     def register_custom_templates(self, templates: Dict[str, np.ndarray]) -> None:
         """Register pre-generated BGR portrait patches (used in Demo mode or custom tests)."""
@@ -163,8 +173,19 @@ class MinimapTracker:
             )
 
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-        enemy_circles = self._detect_ring_candidates(frame, hsv, team_color="RED")
-        ally_circles = self._detect_ring_candidates(frame, hsv, team_color="BLUE")
+        cv_enemies = self._detect_ring_candidates(frame, hsv, team_color="RED")
+        cv_allies = self._detect_ring_candidates(frame, hsv, team_color="BLUE")
+
+        if self._yolo is not None and self._yolo.ready and game_state.source != "demo":
+            alive_ids = [p.champ_id for p in game_state.players if not p.is_dead]
+            y_enemies, y_allies = self._detect_yolo_candidates(frame, game_state, alive_ids)
+            enemy_circles = self._merge_candidates(y_enemies, cv_enemies)
+            ally_circles = self._merge_candidates(y_allies, cv_allies)
+            self.yolo_active = True
+        else:
+            enemy_circles = cv_enemies
+            ally_circles = cv_allies
+            self.yolo_active = False
 
         allies = [p for p in game_state.allies() if not p.is_dead]
         enemies = [p for p in game_state.enemies() if not p.is_dead]
@@ -286,6 +307,68 @@ class MinimapTracker:
             if all(math.hypot(cand[0] - d[0], cand[1] - d[1]) > 0.022 for d in deduped):
                 deduped.append(cand)
         return deduped[:5]
+
+    def _detect_yolo_candidates(
+        self,
+        frame: np.ndarray,
+        game_state: GameState,
+        alive_champ_ids: List[str],
+    ) -> Tuple[List[Tuple[float, float, float, np.ndarray]], List[Tuple[float, float, float, np.ndarray]]]:
+        """Run 10-champion-constrained YOLOv11-ONNX minimap detection and split into enemy vs ally candidates."""
+        if self._yolo is None or not self._yolo.ready:
+            return [], []
+        h, w = frame.shape[:2]
+        min_dim = float(min(h, w))
+        dets = self._yolo.detect_champions(frame, active_champ_ids=alive_champ_ids)
+        ally_ids = {p.champ_id for p in game_state.allies() if not p.is_dead}
+        enemy_ids = {p.champ_id for p in game_state.enemies() if not p.is_dead}
+        enemies: List[Tuple[float, float, float, np.ndarray]] = []
+        allies: List[Tuple[float, float, float, np.ndarray]] = []
+        for cx, cy, r, _conf, norm_cid in dets:
+            nx, ny = cx / float(w), cy / float(h)
+            if nx < 0.03 or nx > 0.97 or ny < 0.03 or ny > 0.97:
+                continue
+            # Prefer exact champion-team membership when unique (no mirror); use border ring HSV for mirrors!
+            is_ally_only = (norm_cid in ally_ids) and (norm_cid not in enemy_ids)
+            is_enemy_only = (norm_cid in enemy_ids) and (norm_cid not in ally_ids)
+            if is_enemy_only:
+                is_enemy = True
+            elif is_ally_only:
+                is_enemy = False
+            else:
+                team_ring = YOLOMinimapDetector.classify_ring_team(frame, cx, cy, r)
+                if team_ring is None:
+                    continue
+                is_enemy = team_ring == "CHAOS"
+
+            ir = max(4, int(r * 0.80))
+            x1, y1 = max(0, cx - ir), max(0, cy - ir)
+            x2, y2 = min(w, cx + ir), min(h, cy + ir)
+            if (x2 - x1) < 6 or (y2 - y1) < 6:
+                continue
+            patch = frame[y1:y2, x1:x2]
+            # Reject flat solid-color turret/inhibitor blobs (real champion portraits have facial texture!)
+            core = patch[max(0, (y2 - y1) // 4) : max(2, (y2 - y1) * 3 // 4), max(0, (x2 - x1) // 4) : max(2, (x2 - x1) * 3 // 4)]
+            if core.size > 0 and float(cv2.cvtColor(core, cv2.COLOR_BGR2GRAY).std()) < 10.0:
+                continue
+            item = (nx, ny, r / min_dim, patch)
+            if is_enemy:
+                enemies.append(item)
+            else:
+                allies.append(item)
+        return enemies[:5], allies[:5]
+
+    @staticmethod
+    def _merge_candidates(
+        primary: List[Tuple[float, float, float, np.ndarray]],
+        secondary: List[Tuple[float, float, float, np.ndarray]],
+    ) -> List[Tuple[float, float, float, np.ndarray]]:
+        """Fuse YOLOv11 high-precision boxes with OpenCV fallback without duplicating overlapping circles."""
+        merged = list(primary)
+        for cand in secondary:
+            if all(math.hypot(cand[0] - m[0], cand[1] - m[1]) > 0.028 for m in merged):
+                merged.append(cand)
+        return merged[:5]
 
     def _assign_candidates(
         self,

@@ -1,6 +1,6 @@
 {
-  "version": "0.7.0",
+  "version": "0.8.0",
   "runtime_version": 1,
   "build_date": "2026-12-31",
-  "notes": "v0.7.0: 扩展全系列大模型（新增 Gemini 4 Neon/Helium/Carbon/Hydrogen、3.8 Flash、DeepSeek R1、Qwen-VL-Max 等），新增「🔄 拉取接口可用模型」、思考深度(Low/Medium/High)、备用容错模型与AI决策置信度徽章，强化王者级量化提示词"
+  "notes": "v0.8.0: 三引擎融合大升级！接入 YOLOv11-ONNX (170英雄10人约束小地图检测, 7.4ms纯CPU)、RTX4070加速训练的2026 Patch 16职业赛GBDT概率模型(胜率预测/被抓风险/抓边成功率)、以及克烈/加里奥/潘森专属中单对位知识库RAG"
 }

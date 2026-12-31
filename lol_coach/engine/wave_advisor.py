@@ -4,6 +4,7 @@ import math
 from typing import List, Optional
 
 from lol_coach.data.champions import get_champion_profile
+from lol_coach.data.matchups import get_matchup_guide
 from lol_coach.models import (
     GankAssessment,
     GameState,
@@ -179,10 +180,18 @@ def evaluate_wave_decision(
             callout=f"对面中单领先装备或等级，第{w_num}波稳健控线防单杀",
         )
 
-    # 7) Early wave 1-2 Lv2 push vs Wave 3 cannon bounce
+    # 7) Early wave 1-2 Lv2 push vs Wave 3 cannon bounce (informed by Champion Matchup KB!)
     if w_num in (1, 2):
-        if ally_prof.waveclear >= enemy_prof.waveclear - 0.05:
-            reasons.append("前两波清线不劣，优先抢二级压制换血")
+        mg = get_matchup_guide(ally_mid.champ_id, enemy_mid.champ_id) if (ally_mid and enemy_mid) else None
+        has_early_prio = (
+            (mg.lane_prio_bias >= 0.05)
+            if (mg is not None and mg.source == "explicit")
+            else (ally_prof.waveclear >= enemy_prof.waveclear - 0.05)
+        )
+        if has_early_prio:
+            reasons.append("前两波对位线权占优，优先抢二级压制换血")
+            if mg is not None:
+                reasons.append(f"对位要点：{mg.lv1_3_plan}")
             return WaveDecision(
                 action="HARD_PUSH",
                 label="抢线权争二级",
@@ -192,7 +201,9 @@ def evaluate_wave_decision(
                 reasons=reasons,
                 callout=f"第{w_num}波主动推线抢二级线权",
             )
-        reasons.append("对手前期清线更强，先修兵线稳健吃经验防二级被压")
+        reasons.append("对手前期对位压制/清线更强，先稳健修兵吃经验防被消耗")
+        if mg is not None:
+            reasons.append(f"对位要点：{mg.lv1_3_plan}")
         return WaveDecision(
             action="FREEZE_HOLD",
             label="稳健修线等三级",
@@ -200,7 +211,7 @@ def evaluate_wave_decision(
             wave_number=w_num,
             is_cannon_wave=is_cannon,
             reasons=reasons,
-            callout="前期对手推线快，先控好兵线稳健补刀",
+            callout="前期对手手长或推线快，先稳健控线吃经验",
         )
 
     # 7b) High skirmish-power Mid (Kled / Pantheon / Galio): push for river 2v2 when ally JG is nearby & healthy!

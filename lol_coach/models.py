@@ -412,6 +412,10 @@ class CoachSnapshot:
     scoreboard: Optional[TabScoreboardSnapshot] = None
     opening_plan: Optional[OpeningMatchupPlan] = None
     ai_advice: Optional[AITacticalAdvice] = None
+    win_probability: Optional[float] = None
+    ml_model_meta: Optional[Dict[str, Any]] = None
+    yolo_active: bool = False
+    matchup_guide: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

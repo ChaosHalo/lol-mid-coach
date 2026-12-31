@@ -9,8 +9,10 @@ import cv2
 import numpy as np
 
 from lol_coach.config import AppConfig
+from lol_coach.data.matchups import get_matchup_guide
 from lol_coach.engine.flash_tracker import ROLE_ORDER, ROLE_ZH, EnemyFlashTracker
 from lol_coach.engine.gank_model import evaluate_gank_risk
+from lol_coach.engine.pro_ml_model import get_pro_ml_models
 from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
 from lol_coach.engine.tactical_guide import TacticalGuideStabilizer
 from lol_coach.engine.wave_advisor import evaluate_wave_decision
@@ -233,6 +235,23 @@ class CoachCoordinator:
         if include_preview and minimap_frame is not None and minimap_frame.size > 0:
             preview_b64 = self._encode_jpeg_b64(minimap_frame)
 
+        pro_ml = get_pro_ml_models()
+        win_prob = pro_ml.predict_win_probability(game_state) if pro_ml.loaded else None
+        ml_meta = None
+        if pro_ml.loaded:
+            ml_meta = {
+                "games": pro_ml.meta.get("trained_games", 0),
+                "patches": pro_ml.meta.get("patches", []),
+                "win_auc": pro_ml.win_prob_model.val_auc if pro_ml.win_prob_model else 0.0,
+                "gank_auc": pro_ml.gank_model.val_auc if pro_ml.gank_model else 0.0,
+                "roam_auc": pro_ml.roam_model.val_auc if pro_ml.roam_model else 0.0,
+            }
+
+        ally_mid = game_state.active_player()
+        enemy_team = "CHAOS" if game_state.ally_team == "ORDER" else "ORDER"
+        enemy_mid = game_state.get_by_role(enemy_team, "MIDDLE")
+        mg = get_matchup_guide(ally_mid.champ_id, enemy_mid.champ_id) if (ally_mid and enemy_mid) else None
+
         snapshot = CoachSnapshot(
             timestamp=time.time(),
             game_state=game_state,
@@ -251,6 +270,10 @@ class CoachCoordinator:
             scoreboard=scoreboard_snap,
             opening_plan=opening_plan,
             ai_advice=ai_advice,
+            win_probability=win_prob,
+            ml_model_meta=ml_meta,
+            yolo_active=bool(getattr(self.tracker, "yolo_active", False)),
+            matchup_guide=mg.to_dict() if mg is not None else None,
         )
         return snapshot, alerts
 

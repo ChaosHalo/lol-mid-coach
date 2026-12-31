@@ -10,6 +10,8 @@ import mss
 import numpy as np
 
 from lol_coach.config import LLMConfig
+from lol_coach.data.matchups import get_matchup_guide
+from lol_coach.engine.pro_ml_model import get_pro_ml_models
 from lol_coach.llm.providers import LLMClient
 from lol_coach.models import (
     AITacticalAdvice,
@@ -269,14 +271,28 @@ class DualBrainCoach:
     def _run_opening_plan(self, gs: GameState) -> None:
         try:
             ally_mid = gs.active_player()
+            enemy_team = "CHAOS" if gs.ally_team == "ORDER" else "ORDER"
+            enemy_mid = gs.get_by_role(enemy_team, "MIDDLE")
+            mg = get_matchup_guide(ally_mid.champ_id, enemy_mid.champ_id) if (ally_mid and enemy_mid) else None
+            rag_txt = ""
+            if mg is not None:
+                rag_txt = (
+                    f"\n【中单对位知识库RAG ({mg.ally_zh} vs {mg.enemy_zh} · {mg.difficulty})】\n"
+                    f"- 1-3级思路：{mg.lv1_3_plan}\n"
+                    f"- 斩杀窗口：{mg.kill_window}\n"
+                    f"- 敌方关键CD：{mg.enemy_key_cd}\n"
+                    f"- 推荐出装：{mg.item_rush}\n"
+                    f"- 6级游走思路：{mg.roam_plan}\n"
+                )
             allies_str = ", ".join(f"{p.role}:{p.zh_name}({'/'.join(p.summoner_spells)})" for p in gs.allies())
             enemies_str = ", ".join(f"{p.role}:{p.zh_name}({'/'.join(p.summoner_spells)})" for p in gs.enemies())
             side_zh = "蓝色方" if gs.ally_team == "ORDER" else "红色方"
             prompt = (
                 f"我方({side_zh})，我玩中单：{ally_mid.zh_name if ally_mid else '中单'}。\n"
                 f"我方阵容：{allies_str}\n"
-                f"敌方阵容：{enemies_str}\n"
-                "请生成本局中单开局剧本 JSON。"
+                f"敌方阵容：{enemies_str}"
+                f"{rag_txt}\n"
+                "请结合对位知识库与双方阵容，生成本局中单开局剧本 JSON。"
             )
             resp = self.client.complete_json(_OPENING_SYSTEM_PROMPT, prompt, image_jpeg=None, max_tokens=320)
             if resp.ok and resp.parsed_json:
@@ -397,13 +413,25 @@ class DualBrainCoach:
             ally_pow = sum(p.power_score for p in gs.allies())
             enemy_pow = sum(p.power_score for p in gs.enemies())
             pow_diff = round(ally_pow - enemy_pow, 1)
+            enemy_team = "CHAOS" if gs.ally_team == "ORDER" else "ORDER"
+            enemy_mid = gs.get_by_role(enemy_team, "MIDDLE")
+            mg = get_matchup_guide(ally_mid.champ_id, enemy_mid.champ_id) if (ally_mid and enemy_mid) else None
+            rag_section = ""
+            if mg is not None:
+                rag_section = (
+                    f"中单对位知识库({mg.ally_zh} vs {mg.enemy_zh} · {mg.difficulty}): "
+                    f"关键CD[{mg.enemy_key_cd}] | 斩杀[{mg.kill_window}] | 出装[{mg.item_rush}]\n"
+                )
+            pro_win = get_pro_ml_models().predict_win_probability(gs)
+            win_str = f" | 职业模型胜率预测:{pro_win:.1f}%" if pro_win is not None else ""
             prompt = (
                 f"时间 {m:02d}:{s:02d} | 第{wc.wave_number}波({'炮车波' if wc.is_cannon_wave else '普通波'}) | "
-                f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s) | 团队战力差:{pow_diff:+.1f}\n"
+                f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s) | 团队战力差:{pow_diff:+.1f}{win_str}\n"
                 f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{eff_lv} "
                 f"战绩{ally_mid.kills if ally_mid else 0}/{ally_mid.deaths if ally_mid else 0}/{ally_mid.assists if ally_mid else 0} "
                 f"装备[{my_items_str}] 血量{int(v.hp_ratio*100)}% 资源{int(v.resource_ratio*100)}%({v.resource_type}) 金币{int(v.current_gold)}g\n"
                 f"{ult_guard}"
+                f"{rag_section}"
                 f"{hud_section}"
                 f"{flash_section}"
                 f"三路兵线进度(0己方塔~100敌方塔): 上{int(mm.waves.top*100)}% 中{int(mm.waves.mid*100)}% 下{int(mm.waves.bot*100)}%\n"

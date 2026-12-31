@@ -1,11 +1,11 @@
 {
-  "version": "0.7.0",
+  "version": "0.8.0",
   "min_runtime_version": 1,
   "published_at": "2026-12-31",
-  "changelog": "v0.7.0: 扩展全系列大模型（新增 Gemini 4 Neon/Helium/Carbon/Hydrogen、3.8 Flash、DeepSeek R1、Qwen-VL-Max 等），新增「🔄 拉取接口可用模型」、思考深度(Low/Medium/High)、备用容错模型与AI决策置信度徽章，强化王者级量化提示词",
-  "zip_filename": "update_v0.7.0.zip",
-  "zip_size": 131279,
-  "sha256": "1fbf6d7b054bbbd482260db807d38ec8d1b347ef0512ada952ec778bb915fc41",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.7.0.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.7.0/LoL-Mid-Coach-v0.7.0-Portable.zip"
+  "changelog": "v0.8.0: 三引擎融合大升级！接入 YOLOv11-ONNX (170英雄10人约束小地图检测, 7.4ms纯CPU)、RTX4070加速训练的2026 Patch 16职业赛GBDT概率模型(胜率预测/被抓风险/抓边成功率)、以及克烈/加里奥/潘森专属中单对位知识库RAG",
+  "zip_filename": "update_v0.8.0.zip",
+  "zip_size": 163540,
+  "sha256": "775a10337285797772b7ed4b31c071175c74157029b813b40f3d79703b5ddcac",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v0.8.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v0.8.0/LoL-Mid-Coach-v0.8.0-Portable.zip"
 }

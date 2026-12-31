@@ -203,7 +203,13 @@ class CoachRuntime:
             cache_dir=icon_dir,
             enabled=config.vision.use_ddragon_icons and mode != "demo",
         )
-        self.tracker = MinimapTracker(config.vision, icon_cache=self.icon_cache)
+        yolo_path = self.updater.root_dir / "assets" / "models" / "yolo11n-minimap.onnx"
+        self.tracker = MinimapTracker(
+            config.vision,
+            icon_cache=self.icon_cache,
+            yolo_model_path=yolo_path,
+            auto_download_yolo=(mode != "demo"),
+        )
         self.voice = VoiceAlertEngine(config.voice)
         self.overlay = Win32ScreenOverlay(
             config.overlay,

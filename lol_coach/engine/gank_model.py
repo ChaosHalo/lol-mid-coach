@@ -4,6 +4,8 @@ import math
 from typing import List, Optional, Tuple
 
 from lol_coach.data.champions import get_champion_profile
+from lol_coach.data.matchups import get_matchup_guide
+from lol_coach.engine.pro_ml_model import get_pro_ml_models
 from lol_coach.models import (
     GankAssessment,
     GameState,
@@ -258,7 +260,25 @@ def evaluate_gank_risk(
     # Pre-minions guard
     if t < 110.0:
         raw_prob *= 0.25
-    prob_pct = round(max(2.0, min(98.0, raw_prob * 100.0)), 1)
+    rule_prob_pct = max(2.0, min(98.0, raw_prob * 100.0))
+
+    # Calibrate subtly with Pro-Esports GBDT model (bounded ±10% so domain rules & edge guards stay crisp)
+    pro_ml = get_pro_ml_models()
+    if pro_ml.loaded and t >= 115.0:
+        ml_gank = pro_ml.predict_gank_probability(game_state, minimap, mid_depth, hud=hud)
+        if ml_gank is not None:
+            delta = max(-10.0, min(10.0, (ml_gank - rule_prob_pct) * 0.28))
+            rule_prob_pct += delta
+            if abs(delta) >= 4.5:
+                factors.append(f"职业赛GBDT模型校准被抓风险({int(ml_gank)}%)")
+
+    # Apply subtle matchup gank nuance when enemy Mid is alive
+    if ally_mid and enemy_mid and not enemy_mid.is_dead and combined_ganker > 0.22:
+        mg = get_matchup_guide(ally_mid.champ_id, enemy_mid.champ_id)
+        if mg is not None and abs(mg.gank_risk_bias) >= 2.0:
+            rule_prob_pct += mg.gank_risk_bias * 0.5
+
+    prob_pct = round(max(2.0, min(98.0, rule_prob_pct)), 1)
 
     if prob_pct >= 75.0:
         level = "CRITICAL"

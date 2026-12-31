@@ -46,6 +46,7 @@ class LiveAPIConfig:
 @dataclass
 class VisionConfig:
     use_ddragon_icons: bool = True
+    use_yolo_minimap: bool = True
     icon_cache_dir: str = "assets/champions"
     min_match_confidence: float = 0.42
     memory_timeout_sec: float = 45.0

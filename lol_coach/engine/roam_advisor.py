@@ -4,6 +4,7 @@ import math
 from typing import List, Optional, Tuple
 
 from lol_coach.data.champions import get_champion_profile
+from lol_coach.engine.pro_ml_model import get_pro_ml_models
 from lol_coach.models import (
     EnemyFlashTimer,
     GameState,
@@ -258,6 +259,23 @@ def _evaluate_lane(
         score += 8.0
     elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and lane == "TOP":
         score += 8.0
+
+    # Calibrate subtly with Pro-Esports GBDT Roam Kill model (bounded ±8 pts)
+    pro_ml = get_pro_ml_models()
+    if pro_ml.loaded and game_state.game_time >= 180.0:
+        ml_roam = pro_ml.predict_roam_success(
+            lane=lane,
+            game_state=game_state,
+            minimap=minimap,
+            wave_clock=wave_clock,
+            enemy_overextended=overextended,
+            ally_jg_nearby=ally_jg_nearby,
+            hud=hud,
+            enemy_flashes=enemy_flashes,
+        )
+        if ml_roam is not None:
+            delta = max(-8.0, min(8.0, (ml_roam - score) * 0.22))
+            score += delta
 
     final_score = round(max(0.0, min(100.0, score)), 1)
     # Semi-global Lv6 champs can also act cleanly when mid wave is pushed & enemy is slightly forward
