@@ -24,9 +24,9 @@ from scripts.train_pro_gbdt import extract_single_shard
 
 
 def _rule_gank_baseline_score(row: np.ndarray) -> float:
-    """Approximates our v0.7.0 pure rule-based gank risk score on the exact same feature vector."""
-    # [t_min, hp_frac, mid_lv, mid_depth, flash_up, ejg_dist, ejg_vis, ejg_miss, ejg_lv_diff, esup_dist, ajg_dist, emid_alive, emid_lv_diff]
-    t_min, hp, _lv, depth, flash_up, ejg_d, ejg_vis, ejg_miss, _ejg_lvd, esup_d, ajg_d, emid_alive, _emid_lvd = row.tolist()
+    """Approximates our v0.7.0 pure rule-based gank risk score on the first 13 base features."""
+    # [t_min, hp_frac, mid_lv, mid_depth, flash_up, ejg_dist, ejg_vis, ejg_miss, ejg_lv_diff, esup_dist, ajg_dist, emid_alive, emid_lv_diff, ...]
+    t_min, hp, _lv, depth, flash_up, ejg_d, ejg_vis, ejg_miss, _ejg_lvd, esup_d, ajg_d, emid_alive, _emid_lvd = row[:13].tolist()
     if ejg_vis > 0.5:
         jg_t = 0.85 if ejg_d < 0.21 else (0.50 if ejg_d < 0.31 else (0.05 if ejg_d > 0.42 else 0.22))
     else:
@@ -43,9 +43,9 @@ def _rule_gank_baseline_score(row: np.ndarray) -> float:
 
 
 def _rule_roam_baseline_score(row: np.ndarray) -> float:
-    """Approximates our v0.7.0 pure rule-based roam score on the exact same feature vector."""
-    # [t_min, mid_lv, ult_up, hp_frac, overext, ajg_same, ejg_safe, enemy_no_flash, mid_wave, lane_wave, lv_adv, item_adv, obj_match]
-    t_min, _lv, ult_up, hp, overext, ajg_same, ejg_safe, no_fl, mid_w, lane_w, _lvd, it_adv, obj_m = row.tolist()
+    """Approximates our v0.7.0 pure rule-based roam score on the first 13 base features."""
+    # [t_min, mid_lv, ult_up, hp_frac, overext, ajg_same, ejg_safe, enemy_no_flash, mid_wave, lane_wave, lv_adv, item_adv, obj_match, ...]
+    t_min, _lv, ult_up, hp, overext, ajg_same, ejg_safe, no_fl, mid_w, lane_w, _lvd, it_adv, obj_m = row[:13].tolist()
     s = 18.0
     s += max(0.0, (0.48 - lane_w) / 0.35) * 34.0
     if ajg_same > 0.5:
@@ -121,8 +121,8 @@ def run_benchmark() -> None:
     p_win_base = np.asarray([_rule_winprob_baseline(r) for r in Xw_v])
     p_win_gbdt = np.asarray([pro_ml.win_prob_model.predict_proba(r) for r in Xw_v])
     print(f"[1. 实时胜率预测 | 未见样本 n={len(yw_v)}]")
-    print(f"  简单经济线性估算 (Baseline)        : ROC-AUC={roc_auc_score(yw_v, p_win_base):.4f} | Brier={brier_score_loss(yw_v, p_win_base):.4f} | Acc={( (p_win_base>=0.5)==yw_v ).mean()*100:.1f}%")
-    print(f"  v0.9.0 职业赛 线性+XGB融合模型     : ROC-AUC={roc_auc_score(yw_v, p_win_gbdt):.4f} | Brier={brier_score_loss(yw_v, p_win_gbdt):.4f} | Acc={( (p_win_gbdt>=0.5)==yw_v ).mean()*100:.1f}%")
+    print(f"  简单经济线性估算 (Baseline)           : ROC-AUC={roc_auc_score(yw_v, p_win_base):.4f} | Brier={brier_score_loss(yw_v, p_win_base):.4f} | Acc={( (p_win_base>=0.5)==yw_v ).mean()*100:.1f}%")
+    print(f"  v1.0.0 职业赛 塔龙+单调融合模型(18维) : ROC-AUC={roc_auc_score(yw_v, p_win_gbdt):.4f} | Brier={brier_score_loss(yw_v, p_win_gbdt):.4f} | Acc={( (p_win_gbdt>=0.5)==yw_v ).mean()*100:.1f}%")
 
     # 2) Mid Gank Risk (next 25s)
     m_g = np.isin(gg, list(val_gids))
@@ -131,14 +131,14 @@ def run_benchmark() -> None:
     p_gank_raw = np.asarray([pro_ml.gank_model.predict_proba(r) for r in Xg_v])
     s_gank_gbdt = (1.0 - np.power(np.clip(1.0 - p_gank_raw, 0.0, 1.0), 3.2)) * 100.0
     s_gank_v08 = np.clip(s_gank_rule + np.clip((s_gank_gbdt - s_gank_rule) * 0.28, -10.0, 10.0), 2.0, 98.0)
-    s_gank_v09 = np.clip(s_gank_rule + np.clip((s_gank_gbdt - s_gank_rule) * 0.55, -22.0, 22.0), 2.0, 98.0)
+    s_gank_v10 = np.clip(s_gank_rule + np.clip((s_gank_gbdt - s_gank_rule) * 0.62, -25.0, 25.0), 2.0, 98.0)
 
     print(f"\n[2. 25秒被 Gank 预警 | 未见样本 n={len(yg_v)}, 真实被抓基线率={yg_v.mean()*100:.1f}%]")
     for label, sc in [
-        ("v0.7.0 纯规则引擎 (Baseline)    ", s_gank_rule),
-        ("v0.8.0 规则+GBDT轻度校准(28%±10)", s_gank_v08),
-        ("v0.9.0 规则+GBDT深度融合(55%±22)", s_gank_v09),
-        ("纯职业赛 XGBoost-GPU 模型       ", s_gank_gbdt),
+        ("v0.7.0 纯规则引擎 (Baseline)       ", s_gank_rule),
+        ("v0.8.0 规则+GBDT轻度校准(28%±10)   ", s_gank_v08),
+        ("v1.0.0 规则+时空GBDT融合(62%±25)   ", s_gank_v10),
+        ("v1.0.0 纯时空 XGBoost-GPU (20维)   ", s_gank_gbdt),
     ]:
         auc = roc_auc_score(yg_v, sc)
         p15, lift = _top_k_precision(yg_v, sc, 0.15)
@@ -151,14 +151,14 @@ def run_benchmark() -> None:
     p_roam_raw = np.asarray([pro_ml.roam_model.predict_proba(r) for r in Xr_v])
     s_roam_gbdt = (1.0 - np.power(np.clip(1.0 - p_roam_raw, 0.0, 1.0), 5.0)) * 100.0
     s_roam_v08 = np.clip(s_roam_rule + np.clip((s_roam_gbdt - s_roam_rule) * 0.22, -8.0, 8.0), 0.0, 100.0)
-    s_roam_v09 = np.clip(s_roam_rule + np.clip((s_roam_gbdt - s_roam_rule) * 0.45, -18.0, 18.0), 0.0, 100.0)
+    s_roam_v10 = np.clip(s_roam_rule + np.clip((s_roam_gbdt - s_roam_rule) * 0.58, -24.0, 24.0), 0.0, 100.0)
 
     print(f"\n[3. 35秒抓边窗口预测 | 未见样本 n={len(yr_v)}, 边路真实击杀基线率={yr_v.mean()*100:.1f}%]")
     for label, sc in [
-        ("v0.7.0 纯规则引擎 (Baseline)    ", s_roam_rule),
-        ("v0.8.0 规则+GBDT轻度校准(22%±8) ", s_roam_v08),
-        ("v0.9.0 规则+GBDT深度融合(45%±18)", s_roam_v09),
-        ("纯职业赛 XGBoost-GPU 模型       ", s_roam_gbdt),
+        ("v0.7.0 纯规则引擎 (Baseline)       ", s_roam_rule),
+        ("v0.8.0 规则+GBDT轻度校准(22%±8)    ", s_roam_v08),
+        ("v1.0.0 规则+空间HUD融合(58%±24)    ", s_roam_v10),
+        ("v1.0.0 纯空间HUD XGBoost-GPU (21维)", s_roam_gbdt),
     ]:
         auc = roc_auc_score(yr_v, sc)
         p15, lift = _top_k_precision(yr_v, sc, 0.15)

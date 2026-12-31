@@ -11,6 +11,7 @@ import numpy as np
 from lol_coach.config import AppConfig
 from lol_coach.data.matchups import get_matchup_guide
 from lol_coach.engine.accuracy_auditor import LiveAccuracyAuditor
+from lol_coach.engine.battlefield_adapter import BattlefieldAdapter
 from lol_coach.engine.flash_tracker import ROLE_ORDER, ROLE_ZH, EnemyFlashTracker
 from lol_coach.engine.gank_model import evaluate_gank_risk
 from lol_coach.engine.pro_ml_model import get_pro_ml_models
@@ -107,6 +108,8 @@ class CoachCoordinator:
         self.flash_tracker = flash_tracker or EnemyFlashTracker()
         self.guide_stabilizer = TacticalGuideStabilizer()
         self.accuracy_auditor = LiveAccuracyAuditor()
+        self.battlefield_adapter = BattlefieldAdapter()
+        self._last_audit_snap = None
         self._alerts_log: Deque[Dict[str, Any]] = deque(maxlen=25)
         self._last_gank_level: str = "LOW"
         self._last_wave_key: str = ""
@@ -123,6 +126,8 @@ class CoachCoordinator:
         self.flash_tracker.reset()
         self.guide_stabilizer.reset()
         self.accuracy_auditor.reset()
+        self.battlefield_adapter.reset()
+        self._last_audit_snap = None
         if self.dual_brain is not None:
             self.dual_brain.reset_match()
 
@@ -150,32 +155,76 @@ class CoachCoordinator:
 
         enemy_flashes, flash_alerts = self.flash_tracker.update(game_state)
         wave_clock = compute_wave_clock(game_state)
-        gank = evaluate_gank_risk(game_state, minimap_snap, hud=hud_snap)
-        roam_top, roam_bot = evaluate_roam_opportunities(
-            game_state, minimap_snap, wave_clock, hud=hud_snap, enemy_flashes=enemy_flashes
+        scoreboard_snap = _build_scoreboard_snapshot(
+            game_state,
+            tab_captured_at=tab_captured_at,
+            tab_preview_b64=tab_preview_b64 if include_preview else None,
         )
 
-        # Apply optional Slow-Brain opening matchup biases to Fast-Brain numeric scores
+        pro_ml = get_pro_ml_models()
+        win_prob = pro_ml.predict_win_probability(game_state) if pro_ml.loaded else None
+        hp_drop_5s = self.battlefield_adapter.record_vitals_and_get_hp_drop_5s(game_state)
+        battlefield = self.battlefield_adapter.evaluate(
+            game_state=game_state,
+            wave_clock=wave_clock,
+            win_probability=win_prob,
+            scoreboard=scoreboard_snap,
+            audit=self._last_audit_snap,
+        )
+
+        gank = evaluate_gank_risk(
+            game_state,
+            minimap_snap,
+            hud=hud_snap,
+            wave_clock=wave_clock,
+            hp_drop_5s=hp_drop_5s,
+        )
+        roam_top, roam_bot = evaluate_roam_opportunities(
+            game_state,
+            minimap_snap,
+            wave_clock,
+            hud=hud_snap,
+            enemy_flashes=enemy_flashes,
+            roam_threshold=battlefield.roam_threshold,
+        )
+
+        # Combine Slow-Brain opening biases + Real-Time Battlefield Adaptive offsets
         opening_plan = None
         ai_advice = None
-        if self.dual_brain is not None:
-            g_bias, top_bias, bot_bias = self.dual_brain.get_fast_brain_biases()
-            if g_bias != 0.0:
-                gank.probability = round(max(2.0, min(98.0, gank.probability + g_bias)), 1)
-                if gank.probability >= 75.0:
-                    gank.level = "CRITICAL"
-                elif gank.probability >= 55.0:
-                    gank.level = "HIGH"
-                elif gank.probability >= 32.0:
-                    gank.level = "MEDIUM"
-                else:
-                    gank.level = "LOW"
-            if top_bias != 0.0:
-                roam_top.score = round(max(0.0, min(100.0, roam_top.score + top_bias)), 1)
-                roam_top.recommended = roam_top.score >= 66.0 and (roam_top.enemy_overextended or roam_top.ally_jg_nearby)
-            if bot_bias != 0.0:
-                roam_bot.score = round(max(0.0, min(100.0, roam_bot.score + bot_bias)), 1)
-                roam_bot.recommended = roam_bot.score >= 66.0 and (roam_bot.enemy_overextended or roam_bot.ally_jg_nearby)
+        g_bias, top_bias, bot_bias = (
+            self.dual_brain.get_fast_brain_biases() if self.dual_brain is not None else (0.0, 0.0, 0.0)
+        )
+        enemy_team = "CHAOS" if game_state.ally_team == "ORDER" else "ORDER"
+        enemy_jg = game_state.get_by_role(enemy_team, "JUNGLE")
+        ejg_alive = bool(enemy_jg is not None and not enemy_jg.is_dead)
+
+        # Only apply live gank sensitivity offset after minions spawn and when enemy JG is alive
+        bf_gank_bias = battlefield.gank_sensitivity_offset if (game_state.game_time >= 115.0 and ejg_alive) else 0.0
+        total_g_bias = g_bias + bf_gank_bias
+        if total_g_bias != 0.0:
+            gank.probability = round(max(2.0, min(98.0, gank.probability + total_g_bias)), 1)
+            if gank.probability >= 75.0:
+                gank.level = "CRITICAL"
+            elif gank.probability >= 55.0:
+                gank.level = "HIGH"
+            elif gank.probability >= 32.0:
+                gank.level = "MEDIUM"
+            else:
+                gank.level = "LOW"
+
+        total_top_bias = top_bias + battlefield.roam_top_offset
+        if total_top_bias != 0.0:
+            roam_top.score = round(max(0.0, min(100.0, roam_top.score + total_top_bias)), 1)
+            roam_top.recommended = roam_top.score >= battlefield.roam_threshold and (
+                roam_top.enemy_overextended or roam_top.ally_jg_nearby
+            )
+
+        total_bot_bias = bot_bias + battlefield.roam_bot_offset
+        if total_bot_bias != 0.0:
+            roam_bot.score = round(max(0.0, min(100.0, roam_bot.score + total_bot_bias)), 1)
+            roam_bot.recommended = roam_bot.score >= battlefield.roam_threshold and (
+                roam_bot.enemy_overextended or roam_bot.ally_jg_nearby
+            )
 
         best_roam = None
         if roam_top.recommended or roam_bot.recommended:
@@ -188,6 +237,7 @@ class CoachCoordinator:
             gank=gank,
             best_roam=best_roam,
             hud=hud_snap,
+            battlefield=battlefield,
         )
 
         if self.dual_brain is not None:
@@ -203,14 +253,9 @@ class CoachCoordinator:
                 hud=hud_snap,
                 enemy_flashes=enemy_flashes,
                 tab_jpeg_bytes=tab_jpeg_bytes,
+                battlefield=battlefield,
             )
             opening_plan, ai_advice, _ = self.dual_brain.get_state()
-
-        scoreboard_snap = _build_scoreboard_snapshot(
-            game_state,
-            tab_captured_at=tab_captured_at,
-            tab_preview_b64=tab_preview_b64 if include_preview else None,
-        )
 
         guide = self.guide_stabilizer.update(
             game_state=game_state,
@@ -238,8 +283,6 @@ class CoachCoordinator:
         if include_preview and minimap_frame is not None and minimap_frame.size > 0:
             preview_b64 = self._encode_jpeg_b64(minimap_frame)
 
-        pro_ml = get_pro_ml_models()
-        win_prob = pro_ml.predict_win_probability(game_state) if pro_ml.loaded else None
         ml_meta = None
         if pro_ml.loaded:
             ml_meta = {
@@ -251,7 +294,6 @@ class CoachCoordinator:
             }
 
         ally_mid = game_state.active_player()
-        enemy_team = "CHAOS" if game_state.ally_team == "ORDER" else "ORDER"
         enemy_mid = game_state.get_by_role(enemy_team, "MIDDLE")
         mg = get_matchup_guide(ally_mid.champ_id, enemy_mid.champ_id) if (ally_mid and enemy_mid) else None
 
@@ -263,6 +305,7 @@ class CoachCoordinator:
             hud=hud_snap,
             ai_advice=ai_advice,
         )
+        self._last_audit_snap = audit_snap
 
         snapshot = CoachSnapshot(
             timestamp=time.time(),
@@ -287,6 +330,7 @@ class CoachCoordinator:
             yolo_active=bool(getattr(self.tracker, "yolo_active", False)),
             matchup_guide=mg.to_dict() if mg is not None else None,
             accuracy_audit=audit_snap,
+            battlefield=battlefield,
         )
         return snapshot, alerts
 

@@ -141,6 +141,18 @@ class GameState:
     connected: bool = False
     next_drake_time: Optional[float] = 300.0
     next_grubs_time: Optional[float] = 360.0
+    ally_towers: int = 0
+    enemy_towers: int = 0
+    ally_inhibs: int = 0
+    enemy_inhibs: int = 0
+    ally_dragons: int = 0
+    enemy_dragons: int = 0
+    ally_barons: int = 0
+    enemy_barons: int = 0
+    ally_grubs: int = 0
+    enemy_grubs: int = 0
+    ally_heralds: int = 0
+    enemy_heralds: int = 0
     recent_events: List[Dict[str, Any]] = field(default_factory=list)
 
     def allies(self) -> List[PlayerInfo]:
@@ -413,6 +425,28 @@ class AccuracyAuditSnapshot:
 
 
 @dataclass
+class BattlefieldState:
+    regime: str = "EVEN_LANING"          # "SNOWBALL_PRESS" | "DEFEND_COMEBACK" | "OBJECTIVE_CONTEST" | "CHAOS_SKIRMISH" | "SPLIT_LATE" | "EVEN_LANING"
+    regime_zh: str = "均势对线发育"
+    regime_color: str = "cyan"           # "green" | "red" | "gold" | "purple" | "cyan"
+    regime_reason: str = ""
+    momentum_score: float = 0.0          # -100..+100 recent 90s battlefield tempo swing
+    kills_last_90s: int = 0
+    win_prob_delta_60s: float = 0.0
+    carry_lane: Optional[str] = None     # "TOP" | "BOTTOM" | "JUNGLE" | "MIDDLE"
+    carry_lane_zh: str = ""
+    fed_enemy_label: str = ""
+    gank_sensitivity_offset: float = 0.0
+    roam_top_offset: float = 0.0
+    roam_bot_offset: float = 0.0
+    roam_threshold: float = 66.0
+    wave_bias: str = "NEUTRAL"           # "PUSH_TEMPO" | "SAFE_CONTROL" | "OBJ_PRIO" | "NEUTRAL"
+    self_calib_note: str = ""
+    adjustments: List[str] = field(default_factory=list)
+    urgent_ai_trigger: Optional[str] = None
+
+
+@dataclass
 class CoachSnapshot:
     timestamp: float
     game_state: GameState
@@ -436,6 +470,7 @@ class CoachSnapshot:
     yolo_active: bool = False
     matchup_guide: Optional[Dict[str, Any]] = None
     accuracy_audit: Optional[AccuracyAuditSnapshot] = None
+    battlefield: Optional[BattlefieldState] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)

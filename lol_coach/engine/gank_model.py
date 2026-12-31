@@ -13,6 +13,7 @@ from lol_coach.models import (
     MinimapSnapshot,
     PlayerInfo,
     TrackedChampion,
+    WaveClockState,
 )
 
 MID_CENTER = (0.5, 0.5)
@@ -133,6 +134,8 @@ def evaluate_gank_risk(
     game_state: GameState,
     minimap: MinimapSnapshot,
     hud: Optional[HUDSnapshot] = None,
+    wave_clock: Optional[WaveClockState] = None,
+    hp_drop_5s: float = 0.0,
 ) -> GankAssessment:
     """Compute real-time Mid-lane gank probability (0..100%) and optimal lean side (TOP/BOT/CENTER)."""
     t = game_state.game_time
@@ -262,17 +265,24 @@ def evaluate_gank_risk(
         raw_prob *= 0.25
     rule_prob_pct = max(2.0, min(98.0, raw_prob * 100.0))
 
-    # Calibrate with Pro-Esports GBDT model (55% calibrated fusion proven +0.054 AUC in unseen pro backtest,
-    # keeping enemy-JG-dead and pre-minions hard guardrails intact)
+    # Calibrate with Pro-Esports v2 Spatio-Temporal GBDT model (62% fusion, bounded ±25%,
+    # proven 0.7767 AUC / 3.1x lift on unseen pro matches; keeping enemy-JG-dead and pre-minions hard guardrails)
     pro_ml = get_pro_ml_models()
     ejg_alive = bool(enemy_jg is not None and not enemy_jg.is_dead)
     if pro_ml.loaded and t >= 115.0 and ejg_alive:
-        ml_gank = pro_ml.predict_gank_probability(game_state, minimap, mid_depth, hud=hud)
+        ml_gank = pro_ml.predict_gank_probability(
+            game_state,
+            minimap,
+            mid_depth,
+            hud=hud,
+            wave_clock=wave_clock,
+            hp_drop_5s=hp_drop_5s,
+        )
         if ml_gank is not None:
-            delta = max(-22.0, min(22.0, (ml_gank - rule_prob_pct) * 0.55))
+            delta = max(-25.0, min(25.0, (ml_gank - rule_prob_pct) * 0.62))
             rule_prob_pct += delta
             if abs(delta) >= 5.0:
-                factors.append(f"职业赛GBDT模型校准被抓风险({int(ml_gank)}%)")
+                factors.append(f"职业赛时空GBDT模型校准被抓风险({int(ml_gank)}%)")
 
     # Apply subtle matchup gank nuance when enemy Mid is alive
     if ally_mid and enemy_mid and not enemy_mid.is_dead and combined_ganker > 0.22:

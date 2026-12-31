@@ -337,17 +337,80 @@ class LiveClientAPIClient:
 
         _infer_missing_roles(players)
 
-        # Parse objective timers from game events
+        # Parse objective timers & exact live objective counts from Riot events
         events_raw = (payload.get("events", {}) or {}).get("Events", []) or []
+        name_to_team: Dict[str, str] = {}
+        for p in players:
+            sn = (p.summoner_name or "").strip().lower()
+            if sn:
+                name_to_team[sn] = p.team
+                name_to_team[sn.split("#")[0]] = p.team
+
+        def _event_killer_team(ev_obj: Dict[str, Any]) -> Optional[str]:
+            kn = str(ev_obj.get("KillerName") or "").strip().lower()
+            if kn in name_to_team:
+                return name_to_team[kn]
+            kn_short = kn.split("#")[0]
+            if kn_short in name_to_team:
+                return name_to_team[kn_short]
+            if "order" in kn or "t100" in kn:
+                return "ORDER"
+            if "chaos" in kn or "t200" in kn:
+                return "CHAOS"
+            return None
+
         next_drake = 300.0  # 5:00 first dragon
         next_grubs = 360.0  # 6:00 first Voidgrubs
+        counts = {
+            "ORDER": {"towers": 0, "inhibs": 0, "dragons": 0, "barons": 0, "grubs": 0, "heralds": 0},
+            "CHAOS": {"towers": 0, "inhibs": 0, "dragons": 0, "barons": 0, "grubs": 0, "heralds": 0},
+        }
         for ev in events_raw:
             ev_name = str(ev.get("EventName", ""))
             ev_time = float(ev.get("EventTime", 0.0) or 0.0)
             if ev_name == "DragonKill":
                 next_drake = ev_time + 300.0
-            elif ev_name in ("HordeKill", "HeraldKill"):
+                kt = _event_killer_team(ev)
+                if kt in counts:
+                    counts[kt]["dragons"] += 1
+            elif ev_name == "HordeKill":
                 next_grubs = ev_time + 240.0
+                kt = _event_killer_team(ev)
+                if kt in counts:
+                    counts[kt]["grubs"] += 1
+            elif ev_name == "HeraldKill":
+                next_grubs = ev_time + 240.0
+                kt = _event_killer_team(ev)
+                if kt in counts:
+                    counts[kt]["heralds"] += 1
+            elif ev_name == "BaronKill":
+                kt = _event_killer_team(ev)
+                if kt in counts:
+                    counts[kt]["barons"] += 1
+            elif ev_name == "TurretKilled":
+                t_str = str(ev.get("TurretKilled") or "")
+                if "_T1_" in t_str or "Order" in t_str:
+                    counts["CHAOS"]["towers"] += 1
+                elif "_T2_" in t_str or "Chaos" in t_str:
+                    counts["ORDER"]["towers"] += 1
+                else:
+                    kt = _event_killer_team(ev)
+                    if kt in counts:
+                        counts[kt]["towers"] += 1
+            elif ev_name == "InhibKilled":
+                i_str = str(ev.get("InhibKilled") or "")
+                if "_T1_" in i_str or "Order" in i_str:
+                    counts["CHAOS"]["inhibs"] += 1
+                elif "_T2_" in i_str or "Chaos" in i_str:
+                    counts["ORDER"]["inhibs"] += 1
+                else:
+                    kt = _event_killer_team(ev)
+                    if kt in counts:
+                        counts[kt]["inhibs"] += 1
+
+        enemy_team = "CHAOS" if ally_team == "ORDER" else "ORDER"
+        ac = counts.get(ally_team, counts["ORDER"])
+        ec = counts.get(enemy_team, counts["CHAOS"])
 
         return GameState(
             game_time=game_time,
@@ -358,5 +421,17 @@ class LiveClientAPIClient:
             connected=True,
             next_drake_time=next_drake,
             next_grubs_time=next_grubs,
-            recent_events=events_raw[-12:],
+            ally_towers=ac["towers"],
+            enemy_towers=ec["towers"],
+            ally_inhibs=ac["inhibs"],
+            enemy_inhibs=ec["inhibs"],
+            ally_dragons=ac["dragons"],
+            enemy_dragons=ec["dragons"],
+            ally_barons=ac["barons"],
+            enemy_barons=ec["barons"],
+            ally_grubs=ac["grubs"],
+            enemy_grubs=ec["grubs"],
+            ally_heralds=ac["heralds"],
+            enemy_heralds=ec["heralds"],
+            recent_events=events_raw[-20:],
         )

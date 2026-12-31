@@ -669,6 +669,34 @@
         </div>
       </div>
 
+      <div class="card" id="battlefieldCard">
+        <h2>
+          <span>实时战场态势自适应</span>
+          <span id="bfRegimeBadge" class="pill" style="font-weight:700;">均势对线发育</span>
+        </h2>
+        <div id="bfReason" style="font-size:12px;color:var(--muted);margin-bottom:8px;">实时监控经济、塔龙资源、90秒节奏与本局验真，自动调节决策参数...</div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px;text-align:center;">
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:8px;padding:5px 4px;">
+            <div style="font-size:10px;color:var(--muted);">推塔</div>
+            <div id="bfTowers" style="font-size:14px;font-weight:800;color:#e2e8f0;">0 : 0</div>
+          </div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:8px;padding:5px 4px;">
+            <div style="font-size:10px;color:var(--muted);">小龙</div>
+            <div id="bfDragons" style="font-size:14px;font-weight:800;color:#fbbf24;">0 : 0</div>
+          </div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:8px;padding:5px 4px;">
+            <div style="font-size:10px;color:var(--muted);">巢虫/先锋</div>
+            <div id="bfGrubs" style="font-size:14px;font-weight:800;color:#c084fc;">0 : 0</div>
+          </div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:8px;padding:5px 4px;">
+            <div style="font-size:10px;color:var(--muted);">90s 节奏</div>
+            <div id="bfPace" style="font-size:14px;font-weight:800;color:var(--accent);">0 杀</div>
+          </div>
+        </div>
+        <div id="bfTags" style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px;font-size:11px;"></div>
+        <ul class="reason-list" id="bfAdjustList"></ul>
+      </div>
+
       <div class="card">
         <h2>
           <span>实战预警自动验真 &amp; 准确率体检</span>
@@ -1973,6 +2001,48 @@
         }
         return `<tr><td><strong>${c.zh_name}</strong></td><td>${roleZh[c.role] || c.role}</td><td>${st}</td><td>${c.zone}</td></tr>`;
       }).join('');
+
+      // Real-Time Battlefield Regime & Adaptive Control card
+      if (snap.battlefield) {
+        const bf = snap.battlefield;
+        const badge = document.getElementById('bfRegimeBadge');
+        badge.textContent = bf.regime_zh || '均势对线发育';
+        const cMap = {
+          green: { bg: 'rgba(34,197,94,0.18)', fg: '#4ade80', bd: 'rgba(34,197,94,0.45)' },
+          red: { bg: 'rgba(239,68,68,0.18)', fg: '#f87171', bd: 'rgba(239,68,68,0.45)' },
+          gold: { bg: 'rgba(245,158,11,0.18)', fg: '#fbbf24', bd: 'rgba(245,158,11,0.45)' },
+          purple: { bg: 'rgba(168,85,247,0.18)', fg: '#c4b5fd', bd: 'rgba(168,85,247,0.45)' },
+          cyan: { bg: 'rgba(56,189,248,0.15)', fg: '#38bdf8', bd: 'rgba(56,189,248,0.40)' },
+        };
+        const st = cMap[bf.regime_color] || cMap.cyan;
+        badge.style.background = st.bg;
+        badge.style.color = st.fg;
+        badge.style.borderColor = st.bd;
+
+        document.getElementById('bfReason').textContent = bf.regime_reason || '';
+        document.getElementById('bfTowers').textContent = `${gs.ally_towers || 0} : ${gs.enemy_towers || 0}`;
+        document.getElementById('bfDragons').textContent = `${gs.ally_dragons || 0} : ${gs.enemy_dragons || 0}`;
+        document.getElementById('bfGrubs').textContent = `${(gs.ally_grubs || 0) + (gs.ally_heralds || 0)} : ${(gs.enemy_grubs || 0) + (gs.enemy_heralds || 0)}`;
+        const d60 = bf.win_prob_delta_60s || 0;
+        const d60Str = Math.abs(d60) >= 0.5 ? ` (${d60 > 0 ? '+' : ''}${d60.toFixed(0)}%)` : '';
+        document.getElementById('bfPace').textContent = `${bf.kills_last_90s || 0}杀${d60Str}`;
+
+        const tags = [];
+        if (bf.gank_sensitivity_offset) {
+          const s = bf.gank_sensitivity_offset > 0 ? '+' : '';
+          tags.push(`<span class="pill" style="color:${bf.gank_sensitivity_offset > 0 ? '#fca5a5' : '#86efac'};">防抓灵敏度 ${s}${bf.gank_sensitivity_offset}%</span>`);
+        }
+        tags.push(`<span class="pill" style="color:#93c5fd;">抓边阈值 ${bf.roam_threshold}分</span>`);
+        if (bf.carry_lane_zh) tags.push(`<span class="pill" style="color:#4ade80;">${bf.carry_lane_zh}</span>`);
+        if (bf.fed_enemy_label) tags.push(`<span class="pill" style="color:#fb923c;">⚠ ${bf.fed_enemy_label}</span>`);
+        if (bf.urgent_ai_trigger) tags.push(`<span class="pill" style="color:#c4b5fd;">⚡ AI重算触发</span>`);
+        document.getElementById('bfTags').innerHTML = tags.join('');
+
+        const adjs = bf.adjustments || [];
+        document.getElementById('bfAdjustList').innerHTML = adjs.length > 0
+          ? adjs.map(a => `<li>${a}</li>`).join('')
+          : `<li style="color:var(--muted);">${bf.self_calib_note || '当前采用标准均衡参数'}</li>`;
+      }
 
       // Live Post-Alert Accuracy Auditor card
       if (snap.accuracy_audit) {

@@ -183,3 +183,77 @@ def test_live_accuracy_auditor_verifies_gank_roam_missed_and_ai_compliance() -> 
     gs2 = LiveClientAPIClient.parse_allgamedata(base_payload)
     s3 = aud.update(gs2, mm_clear, gk_low, None)
     assert s3.gank_missed == 1
+
+
+def test_live_api_objective_events_and_battlefield_adapter_dynamic_regimes() -> None:
+    from lol_coach.engine.battlefield_adapter import BattlefieldAdapter
+    from lol_coach.models import (
+        AccuracyAuditSnapshot,
+        TabScoreboardSnapshot,
+        WaveClockState,
+    )
+
+    payload = {
+        "gameData": {"gameTime": 620.0},
+        "activePlayer": {
+            "riotId": "Me#1",
+            "level": 9,
+            "championStats": {"currentHealth": 1100, "maxHealth": 1200},
+            "abilities": {"Q": {"abilityLevel": 5}, "W": {"abilityLevel": 1}, "E": {"abilityLevel": 2}, "R": {"abilityLevel": 1}},
+        },
+        "allPlayers": [
+            {"riotId": "Me#1", "rawChampionName": "game_character_displayname_Kled", "team": "ORDER", "position": "MIDDLE", "level": 9, "scores": {"kills": 4, "deaths": 0, "assists": 2, "creepScore": 95}},
+            {"riotId": "Bot#A", "rawChampionName": "game_character_displayname_Jinx", "team": "ORDER", "position": "BOTTOM", "level": 8, "scores": {"kills": 3, "deaths": 1, "assists": 3, "creepScore": 88}},
+            {"riotId": "JG#E", "rawChampionName": "game_character_displayname_LeeSin", "team": "CHAOS", "position": "JUNGLE", "level": 8, "scores": {"kills": 5, "deaths": 1, "assists": 2, "creepScore": 70}, "items": [{"itemID": 6692, "slot": 0, "displayName": "Eclipse"}]},
+            {"riotId": "Mid#E", "rawChampionName": "game_character_displayname_Syndra", "team": "CHAOS", "position": "MIDDLE", "level": 7, "scores": {"kills": 0, "deaths": 4, "assists": 1, "creepScore": 75}},
+        ],
+        "events": {
+            "Events": [
+                {"EventName": "DragonKill", "EventTime": 360.0, "KillerName": "Me#1"},
+                {"EventName": "HordeKill", "EventTime": 410.0, "KillerName": "Me#1"},
+                {"EventName": "TurretKilled", "EventTime": 580.0, "TurretKilled": "Turret_T2_C_05_A", "KillerName": "Me#1"},
+                {"EventName": "TurretKilled", "EventTime": 600.0, "TurretKilled": "Turret_T1_L_03_A", "KillerName": "JG#E"},
+            ]
+        },
+    }
+    gs = LiveClientAPIClient.parse_allgamedata(payload)
+    assert gs.ally_dragons == 1 and gs.enemy_dragons == 0
+    assert gs.ally_grubs == 1
+    assert gs.ally_towers == 1 and gs.enemy_towers == 1
+
+    adapter = BattlefieldAdapter()
+    wc_normal = WaveClockState(game_time=620.0, wave_number=18, is_cannon_wave=True, next_wave_is_cannon=False, seconds_to_mid_clash=8.0, seconds_to_next_spawn=12.0, phase="MID_LANING")
+    sb_snowball = TabScoreboardSnapshot(game_time=620.0, lane_diffs={"TOP": 0.0, "JUNGLE": 0.0, "MIDDLE": 6.5, "BOTTOM": 4.2}, team_power_diff=11.0)
+
+    # 1) Snowballing + Carry Bot + Fed Enemy JG + 1 missed gank audit feedback
+    audit_miss = AccuracyAuditSnapshot(gank_total=2, gank_hits=1, gank_missed=1, gank_precision_pct=50.0)
+    bf1 = adapter.evaluate(gs, wc_normal, win_probability=68.0, scoreboard=sb_snowball, audit=audit_miss)
+    assert bf1.regime == "SNOWBALL_PRESS"
+    assert bf1.carry_lane == "BOTTOM"
+    assert bf1.roam_bot_offset > 0.0
+    assert bf1.roam_threshold < 66.0
+    assert "盲僧" in bf1.fed_enemy_label
+    # Missed gank + fed enemy JG raises gank sensitivity despite snowball!
+    assert bf1.gank_sensitivity_offset >= 6.0
+
+    # 2) Upcoming Dragon in 30s immediately switches to OBJECTIVE_CONTEST + triggers urgent AI recompute!
+    wc_drake = WaveClockState(
+        game_time=645.0, wave_number=19, is_cannon_wave=False, next_wave_is_cannon=False,
+        seconds_to_mid_clash=5.0, seconds_to_next_spawn=20.0, phase="MID_LANING",
+        upcoming_objective="小龙", seconds_to_objective=30.0,
+    )
+    gs.game_time = 645.0
+    bf2 = adapter.evaluate(gs, wc_drake, win_probability=55.0, scoreboard=sb_snowball, audit=None)
+    assert bf2.regime == "OBJECTIVE_CONTEST"
+    assert bf2.roam_bot_offset >= 7.0
+    assert bf2.urgent_ai_trigger is not None
+
+    # 3) Behind game + power-farming enemy JG (0/4 hits) adapts threshold & lowers false alarms
+    adapter2 = BattlefieldAdapter()
+    sb_behind = TabScoreboardSnapshot(game_time=645.0, lane_diffs={"TOP": -2.0, "JUNGLE": -3.0, "MIDDLE": -4.0, "BOTTOM": -2.0}, team_power_diff=-11.0)
+    audit_noisy = AccuracyAuditSnapshot(gank_total=4, gank_hits=0, gank_missed=0, gank_precision_pct=0.0)
+    bf3 = adapter2.evaluate(gs, wc_normal, win_probability=34.0, scoreboard=sb_behind, audit=audit_noisy)
+    assert bf3.regime == "DEFEND_COMEBACK"
+    assert bf3.roam_threshold >= 72.0
+    assert bf3.wave_bias == "SAFE_CONTROL"
+    assert "降噪" in bf3.self_calib_note

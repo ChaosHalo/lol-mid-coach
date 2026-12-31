@@ -15,6 +15,7 @@ from lol_coach.engine.pro_ml_model import get_pro_ml_models
 from lol_coach.llm.providers import LLMClient
 from lol_coach.models import (
     AITacticalAdvice,
+    BattlefieldState,
     EnemyFlashTimer,
     GankAssessment,
     GameState,
@@ -167,8 +168,9 @@ class DualBrainCoach:
         hud: Optional[HUDSnapshot] = None,
         enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
         tab_jpeg_bytes: Optional[bytes] = None,
+        battlefield: Optional[BattlefieldState] = None,
     ) -> None:
-        """Non-blocking hook called every Fast-Brain tick to trigger opening plan / periodic analysis."""
+        """Non-blocking hook called every Fast-Brain tick to trigger opening plan / periodic / event-driven analysis."""
         if not self.config.enabled or not self.client.is_ready():
             return
 
@@ -189,11 +191,13 @@ class DualBrainCoach:
                 trigger_opening = True
 
             interval = float(self.config.auto_interval_sec or 0.0)
-            if (
-                interval >= 10.0
-                and not self._tactical_in_flight
-                and (now - self._last_tactical_mono) >= interval
-            ):
+            urgent_due = bool(
+                battlefield is not None
+                and battlefield.urgent_ai_trigger
+                and (now - self._last_tactical_mono) >= 12.0
+            )
+            periodic_due = bool(interval >= 10.0 and (now - self._last_tactical_mono) >= interval)
+            if not self._tactical_in_flight and (urgent_due or periodic_due):
                 self._tactical_in_flight = True
                 self._last_tactical_mono = now
                 trigger_tactical = True
@@ -221,6 +225,7 @@ class DualBrainCoach:
                     hud,
                     enemy_flashes,
                     tab_jpeg_bytes,
+                    battlefield,
                 ),
                 name="llm-tactical",
                 daemon=True,
@@ -239,6 +244,7 @@ class DualBrainCoach:
         hud: Optional[HUDSnapshot] = None,
         enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
         tab_jpeg_bytes: Optional[bytes] = None,
+        battlefield: Optional[BattlefieldState] = None,
     ) -> AITacticalAdvice:
         """Run an immediate synchronous tactical analysis (invoked by the dashboard '立即AI决策' button)."""
         if not self.client.is_ready():
@@ -261,6 +267,7 @@ class DualBrainCoach:
             hud,
             enemy_flashes,
             tab_jpeg_bytes,
+            battlefield,
         )
 
     @staticmethod
@@ -329,6 +336,7 @@ class DualBrainCoach:
         hud: Optional[HUDSnapshot] = None,
         enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
         tab_jpeg_bytes: Optional[bytes] = None,
+        battlefield: Optional[BattlefieldState] = None,
     ) -> AITacticalAdvice:
         try:
             ally_mid = gs.active_player()
@@ -424,9 +432,23 @@ class DualBrainCoach:
                 )
             pro_win = get_pro_ml_models().predict_win_probability(gs)
             win_str = f" | 职业模型胜率预测:{pro_win:.1f}%" if pro_win is not None else ""
+            obj_score = (
+                f" | 资源对比 塔{gs.ally_towers}:{gs.enemy_towers} 龙{gs.ally_dragons}:{gs.enemy_dragons} "
+                f"大龙{gs.ally_barons}:{gs.enemy_barons} 巢虫{gs.ally_grubs}:{gs.enemy_grubs}"
+            )
+            bf_section = ""
+            if battlefield is not None:
+                bf_extras = [x for x in (battlefield.carry_lane_zh, battlefield.fed_enemy_label) if x]
+                trig_str = f" | 触发事件:{battlefield.urgent_ai_trigger}" if battlefield.urgent_ai_trigger else ""
+                bf_section = (
+                    f"实时战场态势: 【{battlefield.regime_zh}】({battlefield.regime_reason}) | "
+                    f"近90s爆发{battlefield.kills_last_90s}杀 1分钟胜率变动{battlefield.win_prob_delta_60s:+.1f}%"
+                    f"{(' | ' + ', '.join(bf_extras)) if bf_extras else ''}{trig_str}\n"
+                )
             prompt = (
                 f"时间 {m:02d}:{s:02d} | 第{wc.wave_number}波({'炮车波' if wc.is_cannon_wave else '普通波'}) | "
-                f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s) | 团队战力差:{pow_diff:+.1f}{win_str}\n"
+                f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s) | 团队战力差:{pow_diff:+.1f}{win_str}{obj_score}\n"
+                f"{bf_section}"
                 f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{eff_lv} "
                 f"战绩{ally_mid.kills if ally_mid else 0}/{ally_mid.deaths if ally_mid else 0}/{ally_mid.assists if ally_mid else 0} "
                 f"装备[{my_items_str}] 血量{int(v.hp_ratio*100)}% 资源{int(v.resource_ratio*100)}%({v.resource_type}) 金币{int(v.current_gold)}g\n"

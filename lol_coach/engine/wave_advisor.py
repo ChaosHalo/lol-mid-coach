@@ -6,6 +6,7 @@ from typing import List, Optional
 from lol_coach.data.champions import get_champion_profile
 from lol_coach.data.matchups import get_matchup_guide
 from lol_coach.models import (
+    BattlefieldState,
     GankAssessment,
     GameState,
     HUDSnapshot,
@@ -23,6 +24,7 @@ def evaluate_wave_decision(
     gank: GankAssessment,
     best_roam: Optional[RoamOpportunity],
     hud: Optional[HUDSnapshot] = None,
+    battlefield: Optional[BattlefieldState] = None,
 ) -> WaveDecision:
     """Decide per-wave Mid-lane wave management: HARD_PUSH / SLOW_PUSH / FREEZE_HOLD / CRASH_RECALL / CRASH_ROAM / PLAY_SAFE."""
     t = game_state.game_time
@@ -142,12 +144,20 @@ def evaluate_wave_decision(
         )
 
     # 6) Elevated Gank Risk -> Freeze / Hold near our side of river!
-    if gank.level == "HIGH":
+    #    Under DEFEND_COMEBACK battlefield regime, trigger defensive discipline earlier (>= 42%)!
+    if gank.level == "HIGH" or (
+        battlefield is not None
+        and battlefield.wave_bias == "SAFE_CONTROL"
+        and gank.probability >= 42.0
+    ):
         reasons.append(f"被Gank概率{int(gank.probability)}%，把兵线控在河道己方一侧")
-        reasons.append(f"保持{gank.lean_label}，不要交关键位移技能推线")
+        if battlefield is not None and battlefield.wave_bias == "SAFE_CONTROL":
+            reasons.append(f"当前处于「{battlefield.regime_zh}」态势，优先稳健控线止损防扩大劣势")
+        else:
+            reasons.append(f"保持{gank.lean_label}，不要交关键位移技能推线")
         return WaveDecision(
             action="FREEZE_HOLD",
-            label="控线防 Gank",
+            label="逆风稳健控线防抓" if (battlefield and battlefield.wave_bias == "SAFE_CONTROL") else "控线防 Gank",
             urgency="HIGH",
             wave_number=w_num,
             is_cannon_wave=is_cannon,
@@ -253,7 +263,21 @@ def evaluate_wave_decision(
             callout=f"{ally_prof.zh_name}快推完第{w_num}波线进河道，随时准备{verb}边路",
         )
 
-    # 8) Safe state: choose between SLOW_PUSH (build bounce/roam window) vs HARD_PUSH
+    # 8) Safe state: adapt dynamically to Battlefield Regime (SNOWBALL push vs SAFE control)
+    if battlefield is not None and battlefield.wave_bias == "PUSH_TEMPO" and gank.level == "LOW":
+        reasons.append(f"当前处于「{battlefield.regime_zh}」态势，主动快推拿线权入侵/做深眼辐射边路")
+        if battlefield.carry_lane_zh:
+            reasons.append(f"推进后优先向{battlefield.carry_lane_zh}一侧靠拢联动")
+        return WaveDecision(
+            action="HARD_PUSH",
+            label="顺风快推压视野/联动",
+            urgency="MEDIUM",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"顺风局第{w_num}波快推拿线权，进野区做深眼或辐射边路",
+        )
+
     if is_cannon:
         reasons.append("当前为炮车波且风险可控，可快推线进塔做河道眼或找游走窗口")
         return WaveDecision(

@@ -144,6 +144,16 @@ class ProEsportsMLModels:
             + (a_items - e_items) * 900.0
             + (a_lv - e_lv) * 220.0
         )
+        est_gold_k = est_gold_diff / 1000.0
+        tower_diff = float(game_state.ally_towers - game_state.enemy_towers)
+        inhib_diff = float(game_state.ally_inhibs - game_state.enemy_inhibs)
+        dragon_diff = float(game_state.ally_dragons - game_state.enemy_dragons)
+        baron_diff = float(game_state.ally_barons - game_state.enemy_barons)
+        grub_herald_diff = float(
+            (game_state.ally_grubs + 2 * game_state.ally_heralds)
+            - (game_state.enemy_grubs + 2 * game_state.enemy_heralds)
+        )
+        gold_per_sqrt_t = est_gold_k / math.sqrt(max(t_min, 4.0))
 
         vec = [
             t_min,
@@ -157,9 +167,16 @@ class ProEsportsMLModels:
             mid_cs_diff,
             mid_kda_diff,
             jg_lv_diff,
-            est_gold_diff / 1000.0,
+            est_gold_k,
+            tower_diff,
+            inhib_diff,
+            dragon_diff,
+            baron_diff,
+            grub_herald_diff,
+            gold_per_sqrt_t,
         ]
-        p = self.win_prob_model.predict_proba(vec)
+        n_expected = len(self.win_prob_model.features) or len(vec)
+        p = self.win_prob_model.predict_proba(vec[:n_expected])
         return round(max(1.0, min(99.0, p * 100.0)), 1)
 
     def predict_gank_probability(
@@ -168,6 +185,8 @@ class ProEsportsMLModels:
         minimap: MinimapSnapshot,
         mid_push_depth: float,
         hud: Optional[HUDSnapshot] = None,
+        wave_clock: Optional[WaveClockState] = None,
+        hp_drop_5s: float = 0.0,
     ) -> Optional[float]:
         """Return pro-data calibrated P(Mid gank danger in next 25s) in [0.0, 100.0] (%)."""
         if self.gank_model is None:
@@ -185,25 +204,30 @@ class ProEsportsMLModels:
         mx = mid_tr.x if (mid_tr and mid_tr.visible and mid_tr.x is not None) else 0.5
         my = mid_tr.y if (mid_tr and mid_tr.visible and mid_tr.y is not None) else 0.5
 
-        def _dist_and_vis(p: Any) -> tuple:
+        def _dist_vis_closing(p: Any) -> tuple:
             if p is None or p.is_dead:
-                return 0.95, 0.0, 0.0
+                return 0.95, 0.0, 0.0, 0.0
             tr = minimap.champions.get(p.champ_id)
             if tr is None:
-                return 0.45, 0.0, 15.0
+                return 0.45, 0.0, 15.0, 0.0
             if tr.visible and tr.x is not None and tr.y is not None:
-                return math.hypot(tr.x - mx, tr.y - my), 1.0, 0.0
+                dx = mx - tr.x
+                dy = my - tr.y
+                dist = math.hypot(dx, dy)
+                closing = (tr.vx * dx + tr.vy * dy) / max(dist, 0.02)
+                closing = max(-0.06, min(0.06, closing))
+                return dist, 1.0, 0.0, closing
             if tr.last_seen_x is not None and tr.last_seen_y is not None:
                 miss = min(60.0, tr.missing_seconds(game_state.game_time))
                 raw_d = math.hypot(tr.last_seen_x - mx, tr.last_seen_y - my)
-                # Effective possible distance shrinks as fog duration increases
                 eff_d = max(0.08, raw_d - miss * 0.022)
-                return eff_d, 0.0, miss
-            return 0.40, 0.0, 20.0
+                return eff_d, 0.0, miss, 0.0
+            return 0.40, 0.0, 20.0, 0.0
 
-        ejg_dist, ejg_vis, ejg_miss = _dist_and_vis(enemy_jg)
-        esup_dist, _, _ = _dist_and_vis(enemy_sup)
-        ajg_dist, _, _ = _dist_and_vis(ally_jg)
+        ejg_dist, ejg_vis, ejg_miss, ejg_closing = _dist_vis_closing(enemy_jg)
+        esup_dist, _, _, esup_closing = _dist_vis_closing(enemy_sup)
+        ajg_dist, _, _, _ = _dist_vis_closing(ally_jg)
+        emid_dist, _, _, _ = _dist_vis_closing(enemy_mid)
 
         flash_up = 1.0 if (
             hud.own_flash_ready if hud is not None else (ally_mid.has_flash if ally_mid else True)
@@ -213,6 +237,18 @@ class ProEsportsMLModels:
         ejg_lv_diff = float((enemy_jg.level if enemy_jg else mid_lv) - mid_lv)
         emid_alive = 1.0 if (enemy_mid and not enemy_mid.is_dead) else 0.0
         emid_lv_diff = float((enemy_mid.level if enemy_mid else mid_lv) - mid_lv)
+
+        min_ganker_dist = min(ejg_dist, esup_dist)
+        ejg_ult_window = 1.0 if (enemy_jg and not enemy_jg.is_dead and enemy_jg.level >= 6) else 0.0
+        obj_soon = 0.0
+        if wave_clock is not None and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 55.0:
+            obj_soon = 1.0
+        else:
+            t_now = float(game_state.game_time)
+            if (game_state.next_drake_time is not None and 0.0 <= game_state.next_drake_time - t_now <= 55.0) or (
+                game_state.next_grubs_time is not None and 0.0 <= game_state.next_grubs_time - t_now <= 55.0
+            ):
+                obj_soon = 1.0
 
         vec = [
             t_min,
@@ -228,8 +264,16 @@ class ProEsportsMLModels:
             float(ajg_dist),
             emid_alive,
             emid_lv_diff,
+            float(ejg_closing),
+            float(esup_closing),
+            float(min_ganker_dist),
+            float(emid_dist),
+            float(max(-0.4, min(0.8, hp_drop_5s))),
+            ejg_ult_window,
+            obj_soon,
         ]
-        p = self.gank_model.predict_proba(vec)
+        n_expected = len(self.gank_model.features) or len(vec)
+        p = self.gank_model.predict_proba(vec[:n_expected])
         # Convert 25s raw pro-match gank probability (base rate ~9%) into calibrated 0-100 risk index
         risk_idx = (1.0 - math.pow(max(0.0, 1.0 - p), 3.2)) * 100.0
         return round(max(1.0, min(98.0, risk_idx)), 1)
@@ -249,10 +293,14 @@ class ProEsportsMLModels:
         if self.roam_model is None:
             return None
         t_min = min(35.0, max(0.0, float(game_state.game_time) / 60.0))
+        ally_team = game_state.ally_team
+        enemy_team = "CHAOS" if ally_team == "ORDER" else "ORDER"
         ally_mid = game_state.active_player()
-        enemy_team = "CHAOS" if game_state.ally_team == "ORDER" else "ORDER"
+        ally_jg = game_state.get_by_role(ally_team, "JUNGLE")
         enemy_jg = game_state.get_by_role(enemy_team, "JUNGLE")
+        enemy_mid = game_state.get_by_role(enemy_team, "MIDDLE")
         target_roles = ("TOP",) if lane == "TOP" else ("BOTTOM", "UTILITY")
+        ally_laners = [p for p in game_state.allies() if p.role in target_roles]
         enemy_laners = [p for p in game_state.enemies() if p.role in target_roles and not p.is_dead]
 
         mid_lv = float(game_state.effective_active_level())
@@ -264,14 +312,80 @@ class ProEsportsMLModels:
         mid_wave = float(minimap.waves.mid)
         lane_wave = float(minimap.waves.top if lane == "TOP" else minimap.waves.bot)
 
+        # Target lane focal coordinate in minimap (x, y)
+        default_anchor = (0.18, 0.18) if lane == "TOP" else (0.82, 0.82)
+        e_pts = []
+        for ep in enemy_laners:
+            tr = minimap.champions.get(ep.champ_id)
+            if tr and tr.visible and tr.x is not None and tr.y is not None:
+                e_pts.append((tr.x, tr.y))
+        if e_pts:
+            tx = sum(pt[0] for pt in e_pts) / len(e_pts)
+            ty = sum(pt[1] for pt in e_pts) / len(e_pts)
+        else:
+            tx, ty = default_anchor
+
+        def _champ_pos(p: Any, fallback: Optional[tuple] = None) -> Optional[tuple]:
+            if p is None or p.is_dead:
+                return None
+            tr = minimap.champions.get(p.champ_id)
+            if tr and tr.visible and tr.x is not None and tr.y is not None:
+                return (tr.x, tr.y)
+            if tr and tr.last_seen_x is not None and tr.last_seen_y is not None and tr.missing_seconds(game_state.game_time) <= 20.0:
+                return (tr.last_seen_x, tr.last_seen_y)
+            return fallback
+
+        mid_pos = _champ_pos(ally_mid, fallback=(0.50, 0.50)) or (0.50, 0.50)
+        dist_mid_to_lane = math.hypot(mid_pos[0] - tx, mid_pos[1] - ty)
+
+        ajg_pos = _champ_pos(ally_jg)
+        ajg_dist_to_lane = math.hypot(ajg_pos[0] - tx, ajg_pos[1] - ty) if ajg_pos else (0.35 if ally_jg_nearby else 0.65)
+
         ejg_safe = 0.0
+        ejg_pos = _champ_pos(enemy_jg)
         if enemy_jg and enemy_jg.is_dead:
             ejg_safe = 1.0
-        elif enemy_jg:
-            tr = minimap.champions.get(enemy_jg.champ_id)
-            if tr and tr.visible and tr.x is not None and tr.y is not None:
-                opp = (tr.x + tr.y > 1.02) if lane == "TOP" else (tr.x + tr.y < 0.98)
-                ejg_safe = 1.0 if opp else 0.0
+            ejg_dist_to_lane = 0.95
+        elif ejg_pos is not None:
+            opp = (ejg_pos[0] + ejg_pos[1] > 1.02) if lane == "TOP" else (ejg_pos[0] + ejg_pos[1] < 0.98)
+            ejg_safe = 1.0 if opp else 0.0
+            ejg_dist_to_lane = math.hypot(ejg_pos[0] - tx, ejg_pos[1] - ty)
+        else:
+            ejg_dist_to_lane = 0.55
+
+        emid_pos = _champ_pos(enemy_mid, fallback=(0.50, 0.50) if (enemy_mid and not enemy_mid.is_dead) else None)
+        emid_dist_to_lane = math.hypot(emid_pos[0] - tx, emid_pos[1] - ty) if emid_pos else 0.95
+
+        # Ally side-laner HP from HUD scanner (falls back to 0.78 when HUD not confident)
+        ally_lane_hp = 0.78
+        if hud is not None:
+            ahuds = [t for t in hud.get_teammates_by_roles(target_roles) if not t.is_dead]
+            if ahuds:
+                confident = [t for t in ahuds if t.confidence > 0.0]
+                if confident:
+                    ally_lane_hp = sum(t.hp_ratio for t in confident) / len(confident)
+            elif ally_laners and all(p.is_dead for p in ally_laners):
+                ally_lane_hp = 0.0
+        elif ally_laners and all(p.is_dead for p in ally_laners):
+            ally_lane_hp = 0.0
+
+        # Local numbers advantage near target lane (within 0.30 minimap radius)
+        ally_near = 0
+        for ap in game_state.allies():
+            pos = _champ_pos(ap, fallback=default_anchor if (ap.role in target_roles and not ap.is_dead) else None)
+            if pos is not None and math.hypot(pos[0] - tx, pos[1] - ty) < 0.30:
+                ally_near += 1
+        enemy_near = 0
+        for ep in game_state.enemies():
+            pos = _champ_pos(ep, fallback=default_anchor if (ep.role in target_roles and not ep.is_dead) else None)
+            if pos is not None and math.hypot(pos[0] - tx, pos[1] - ty) < 0.30:
+                enemy_near += 1
+        numbers_adv = float(ally_near - enemy_near)
+
+        lane_power_diff = sum(p.power_score for p in ally_laners) - sum(p.power_score for p in enemy_laners)
+        team_kill_diff = float(
+            sum(p.kills for p in game_state.allies()) - sum(p.kills for p in game_state.enemies())
+        )
 
         enemy_no_flash = 0.0
         if enemy_flashes:
@@ -288,8 +402,8 @@ class ProEsportsMLModels:
             - (max((e.completed_items for e in enemy_laners), default=0))
         )
         obj_match = 1.0 if (
-            (lane == "BOT" and wave_clock.upcoming_objective == "小龙")
-            or (lane == "TOP" and wave_clock.upcoming_objective in ("巢虫", "峡谷先锋"))
+            (lane == "BOT" and wave_clock.upcoming_objective == "小龙" and (wave_clock.seconds_to_objective or 999.0) <= 55.0)
+            or (lane == "TOP" and wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and (wave_clock.seconds_to_objective or 999.0) <= 55.0)
         ) else 0.0
 
         vec = [
@@ -306,8 +420,17 @@ class ProEsportsMLModels:
             lv_adv,
             item_adv,
             obj_match,
+            float(dist_mid_to_lane),
+            float(ajg_dist_to_lane),
+            float(ejg_dist_to_lane),
+            float(emid_dist_to_lane),
+            float(ally_lane_hp),
+            numbers_adv,
+            float(lane_power_diff),
+            team_kill_diff,
         ]
-        p = self.roam_model.predict_proba(vec)
+        n_expected = len(self.roam_model.features) or len(vec)
+        p = self.roam_model.predict_proba(vec[:n_expected])
         # Convert 35s raw pro-match roam-kill probability (base rate ~5.4%) into calibrated 0-100 opportunity score
         roam_idx = (1.0 - math.pow(max(0.0, 1.0 - p), 5.0)) * 100.0
         return round(max(1.0, min(99.0, roam_idx)), 1)

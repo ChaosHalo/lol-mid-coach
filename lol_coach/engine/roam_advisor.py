@@ -65,6 +65,7 @@ def _evaluate_lane(
     wave_clock: WaveClockState,
     hud: Optional[HUDSnapshot] = None,
     enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
+    roam_threshold: float = 66.0,
 ) -> RoamOpportunity:
     lane_zh = "上路" if lane == "TOP" else "下路"
     ally_team = game_state.ally_team
@@ -260,7 +261,8 @@ def _evaluate_lane(
     elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and lane == "TOP":
         score += 8.0
 
-    # Calibrate with Pro-Esports GBDT Roam Kill model (45% fusion, bounded ±18 pts)
+    # Calibrate with Pro-Esports v2 Spatial+HUD GBDT Roam Kill model (58% fusion, bounded ±24 pts,
+    # proven 0.7812 AUC / 3.09x Top15% hit rate on unseen pro matches)
     pro_ml = get_pro_ml_models()
     if pro_ml.loaded and game_state.game_time >= 180.0:
         ml_roam = pro_ml.predict_roam_success(
@@ -274,12 +276,12 @@ def _evaluate_lane(
             enemy_flashes=enemy_flashes,
         )
         if ml_roam is not None:
-            delta = max(-18.0, min(18.0, (ml_roam - score) * 0.45))
+            delta = max(-24.0, min(24.0, (ml_roam - score) * 0.58))
             score += delta
 
     final_score = round(max(0.0, min(100.0, score)), 1)
     # Semi-global Lv6 champs can also act cleanly when mid wave is pushed & enemy is slightly forward
-    recommended = final_score >= 66.0 and (
+    recommended = final_score >= roam_threshold and (
         overextended or ally_jg_nearby or (has_semi_global_lv6 and minimap.waves.mid >= 0.62)
     )
 
@@ -316,7 +318,12 @@ def evaluate_roam_opportunities(
     wave_clock: WaveClockState,
     hud: Optional[HUDSnapshot] = None,
     enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
+    roam_threshold: float = 66.0,
 ) -> Tuple[RoamOpportunity, RoamOpportunity]:
-    top_opp = _evaluate_lane("TOP", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes)
-    bot_opp = _evaluate_lane("BOT", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes)
+    top_opp = _evaluate_lane(
+        "TOP", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes, roam_threshold=roam_threshold
+    )
+    bot_opp = _evaluate_lane(
+        "BOT", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes, roam_threshold=roam_threshold
+    )
     return top_opp, bot_opp

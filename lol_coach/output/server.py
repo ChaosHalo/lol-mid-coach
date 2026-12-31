@@ -681,6 +681,7 @@ class CoachRuntime:
             hud=snap.hud,
             enemy_flashes=snap.enemy_flashes,
             tab_jpeg_bytes=fresh_tab,
+            battlefield=snap.battlefield,
         )
         return {
             "ok": not bool(advice.error),
