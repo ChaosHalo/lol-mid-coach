@@ -1,11 +1,11 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "min_runtime_version": 1,
   "published_at": "2027-01-01",
-  "changelog": "v1.4.0 深度自进化 Gen5 (95.31/100)：训练扩充至2000场2026职业赛，特征工程3.0升级(胜率26维/防抓34维/抓边35维)与物理护栏非对称融合；冻结200场验证防抓AUC 0.7748(3.02x)、抓边AUC 0.7843(3.26x满分)、胜率AUC 0.8462，通过69/69安全单测门禁。",
-  "zip_filename": "update_v1.4.0.zip",
-  "zip_size": 714733,
-  "sha256": "ebcc2964cc512a96f33ea00c64644b34ee2eab6832564d2d748e04dc5c54fb95",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v1.4.0.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v1.4.0/LoL-Mid-Coach-v1.4.0-Portable.zip"
+  "changelog": "v1.4.1 潘森实战数据驱动自进化修复：1)修复迷雾距离坍缩0.08导致的虚报高危；2)修复2K技能栏暗背景误锁闪现/大招冷却；3)彻底消除控线防抓与游走箭头矛盾；4)强化玩家自身YOLO低阈值召回与1.5s重叠惯性平滑；5)对齐实时被抓打标定义。",
+  "zip_filename": "update_v1.4.1.zip",
+  "zip_size": 716039,
+  "sha256": "ae63a5fc63d3b844862404b3a831efc1ac4cf3955f46a6a98a7ec3e26c5ca63c",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v1.4.1.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v1.4.1/LoL-Mid-Coach-v1.4.1-Portable.zip"
 }

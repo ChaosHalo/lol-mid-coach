@@ -306,7 +306,7 @@ class MinimapTracker:
         for cand in sorted(candidates, key=lambda c: c[2], reverse=True):
             if all(math.hypot(cand[0] - d[0], cand[1] - d[1]) > 0.022 for d in deduped):
                 deduped.append((cand[0], cand[1], cand[2], cand[3], None, 0.0))
-        return deduped[:5]
+        return deduped[:7]
 
     def _detect_yolo_candidates(
         self,
@@ -322,7 +322,9 @@ class MinimapTracker:
             return [], []
         h, w = frame.shape[:2]
         min_dim = float(min(h, w))
-        dets = self._yolo.detect_champions(frame, active_champ_ids=alive_champ_ids)
+        ap_now = game_state.active_player()
+        ap_cid = ap_now.champ_id if (ap_now is not None and not ap_now.is_dead) else None
+        dets = self._yolo.detect_champions(frame, active_champ_ids=alive_champ_ids, priority_champ_id=ap_cid)
         ally_ids = {p.champ_id for p in game_state.allies() if not p.is_dead}
         enemy_ids = {p.champ_id for p in game_state.enemies() if not p.is_dead}
         enemies: List[Tuple[float, float, float, np.ndarray, Optional[str], float]] = []
@@ -359,7 +361,7 @@ class MinimapTracker:
                 enemies.append(item)
             else:
                 allies.append(item)
-        return enemies[:5], allies[:5]
+        return enemies[:7], allies[:7]
 
     @staticmethod
     def _merge_candidates(
@@ -371,7 +373,7 @@ class MinimapTracker:
         for cand in secondary:
             if all(math.hypot(cand[0] - m[0], cand[1] - m[1]) > 0.028 for m in merged):
                 merged.append(cand)
-        return merged[:5]
+        return merged[:7]
 
     def _assign_candidates(
         self,
@@ -471,19 +473,35 @@ class MinimapTracker:
             _commit_match(ci, p, score)
 
         # Active-player rescue: our own alive champion is NEVER in fog of war!
-        # If 1+ ally circles went unmatched (e.g., white move-line crossed our face lowering histogram similarity),
-        # assign the best remaining ally circle to our active player cleanly.
+        # 1) If 1+ ally circles went unmatched, assign the best remaining ally circle to our active player cleanly.
         rem_players = [p for p in team_players if p.champ_id not in used_champs]
         rem_cands = [ci for ci in range(len(candidates)) if ci not in used_cands]
-        if rem_players and rem_cands:
-            ap = next((p for p in rem_players if p.is_active_player), None)
-            if ap is not None:
-                best_ap = max(
-                    ((sc, ci) for sc, ci, p in scores if p.champ_id == ap.champ_id and ci in rem_cands),
-                    default=None,
-                )
-                if best_ap is not None and (best_ap[0] >= 0.24 or (len(rem_players) == 1 and len(rem_cands) == 1)):
-                    _commit_match(best_ap[1], ap, max(0.55, best_ap[0]))
+        ap = next((p for p in rem_players if p.is_active_player), None)
+        if ap is not None and rem_cands:
+            best_ap = max(
+                ((sc, ci) for sc, ci, p in scores if p.champ_id == ap.champ_id and ci in rem_cands),
+                default=None,
+            )
+            if best_ap is not None and (best_ap[0] >= 0.22 or (len(rem_players) == 1 and len(rem_cands) == 1)):
+                _commit_match(best_ap[1], ap, max(0.55, best_ap[0]))
+                ap = None
+
+        # 2) Short 1.5s occlusion coasting ONLY for our alive active player (handles teammate stacking / camera box crossing)
+        if ap is not None and not ap.is_dead:
+            tr_ap = self._tracks.get(ap.champ_id)
+            if (
+                tr_ap is not None
+                and tr_ap.last_seen_x is not None
+                and tr_ap.last_seen_y is not None
+                and tr_ap.last_seen_time is not None
+            ):
+                dt_miss = game_state.game_time - tr_ap.last_seen_time
+                if 0.0 <= dt_miss <= 1.5:
+                    tr_ap.visible = True
+                    tr_ap.x = round(max(0.03, min(0.97, tr_ap.last_seen_x + tr_ap.vx * min(dt_miss, 0.35))), 4)
+                    tr_ap.y = round(max(0.03, min(0.97, tr_ap.last_seen_y + tr_ap.vy * min(dt_miss, 0.35))), 4)
+                    tr_ap.confidence = 0.45
+                    matched += 1
 
         return matched
 

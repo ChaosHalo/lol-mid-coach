@@ -132,6 +132,7 @@ class YOLOMinimapDetector:
         self,
         frame_bgr: np.ndarray,
         active_champ_ids: Optional[List[str]] = None,
+        priority_champ_id: Optional[str] = None,
     ) -> List[Tuple[int, int, int, float, str]]:
         """Detect champion icon circles on a minimap crop.
 
@@ -188,17 +189,31 @@ class YOLOMinimapDetector:
             confs = cls_scores[np.arange(len(cls_ids)), cls_ids]
 
         keep = confs >= self.conf_threshold
-        if not np.any(keep):
-            return []
+        preds_kept = preds[keep]
+        cls_kept = cls_ids[keep]
+        confs_kept = confs[keep]
 
-        preds = preds[keep]
-        cls_ids = cls_ids[keep]
-        confs = confs[keep]
+        # Priority active-player rescue: our own alive champion is NEVER in fog of war,
+        # yet white camera box / teammate portrait stacking can dip YOLO logit to 0.12..0.24.
+        if priority_champ_id and self.champ_to_cls:
+            p_norm = normalize_champ_id(priority_champ_id)
+            p_col = self.champ_to_cls.get(p_norm)
+            if p_col is not None and 0 <= p_col < nc and not np.any(cls_kept == p_col):
+                p_scores = cls_scores[:, p_col]
+                best_i = int(np.argmax(p_scores))
+                best_cf = float(p_scores[best_i])
+                if best_cf >= 0.12:
+                    preds_kept = np.vstack([preds_kept, preds[best_i : best_i + 1]]) if len(preds_kept) else preds[best_i : best_i + 1]
+                    cls_kept = np.append(cls_kept, p_col)
+                    confs_kept = np.append(confs_kept, best_cf)
+
+        if len(preds_kept) == 0:
+            return []
 
         # Convert cx, cy, bw, bh from letterbox space back to original minimap pixel coordinates
         boxes_xywh: List[List[int]] = []
         raw_meta: List[Tuple[int, int, int, float, str]] = []
-        for row, cid, cf in zip(preds, cls_ids, confs):
+        for row, cid, cf in zip(preds_kept, cls_kept, confs_kept):
             cx_l, cy_l, bw_l, bh_l = float(row[0]), float(row[1]), float(row[2]), float(row[3])
             cx = int(round((cx_l - pad_x) / scale))
             cy = int(round((cy_l - pad_y) / scale))
@@ -218,7 +233,7 @@ class YOLOMinimapDetector:
         indices = cv2.dnn.NMSBoxes(
             boxes_xywh,
             [m[3] for m in raw_meta],
-            self.conf_threshold,
+            0.10,
             self.nms_iou,
         )
         if indices is None or len(indices) == 0:

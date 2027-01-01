@@ -2,10 +2,10 @@
   "capture": {
     "monitor_index": 1,
     "minimap_roi": {
-      "left": 2201,
+      "left": 2204,
       "top": 1083,
-      "width": 342,
-      "height": 342
+      "width": 341,
+      "height": 341
     },
     "ability_bar_roi": {
       "left": 1060,
@@ -14,10 +14,10 @@
       "height": 58
     },
     "teammates_hud_roi": {
-      "left": 2204,
-      "top": 963,
-      "width": 335,
-      "height": 103
+      "left": 2207,
+      "top": 964,
+      "width": 334,
+      "height": 102
     },
     "hud_scan_enabled": true,
     "fps": 8.0
@@ -97,5 +97,9 @@
     "show_wards": true,
     "show_move_path": true,
     "banner_top_offset": 18
+  },
+  "evolution": {
+    "auto_evolve_after_match": true,
+    "min_match_sec": 180.0
   }
 }

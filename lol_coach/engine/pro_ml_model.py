@@ -278,9 +278,18 @@ class ProEsportsMLModels:
             if tr.last_seen_x is not None and tr.last_seen_y is not None:
                 miss = min(60.0, tr.missing_seconds(game_state.game_time))
                 raw_d = math.hypot(tr.last_seen_x - mx, tr.last_seen_y - my)
-                eff_d = max(0.08, raw_d - miss * 0.022)
+                # Never collapse fog distance to 0.08 melee range (causes 70%+ false-alarm skew vs pro training)!
+                # For 0..20s fog: approach conservatively with a realistic 0.24 fog floor;
+                # After 20s unspotted: uncertainty increases back toward map-average jungle distance (0.42).
+                fog_floor = 0.34 if (tr.zone == "ENEMY_BASE" or (raw_d >= 0.48 and miss <= 10.0)) else 0.24
+                if miss <= 20.0:
+                    eff_d = max(fog_floor, raw_d - miss * 0.014)
+                else:
+                    d20 = max(fog_floor, raw_d - 20.0 * 0.014)
+                    decay_alpha = min(1.0, (miss - 20.0) / 25.0)
+                    eff_d = d20 + decay_alpha * (0.42 - d20)
                 return eff_d, 0.0, miss, 0.0
-            return 0.40, 0.0, 20.0, 0.0
+            return 0.42, 0.0, 20.0, 0.0
 
         ejg_dist, ejg_vis, ejg_miss, ejg_closing = _dist_vis_closing(enemy_jg)
         esup_dist, _, _, esup_closing = _dist_vis_closing(enemy_sup)
@@ -464,14 +473,14 @@ class ProEsportsMLModels:
         emid_pos = _champ_pos(enemy_mid, fallback=(0.50, 0.50) if (enemy_mid and not enemy_mid.is_dead) else None)
         emid_dist_to_lane = math.hypot(emid_pos[0] - tx, emid_pos[1] - ty) if emid_pos else 0.95
 
-        # Ally side-laner HP from HUD scanner (falls back to 0.78 when HUD not confident)
+        # Ally side-laner HP from HUD scanner (falls back to 0.78 when HUD not confident; never 0.0 if alive!)
         ally_lane_hp = 0.78
         if hud is not None:
             ahuds = [t for t in hud.get_teammates_by_roles(target_roles) if not t.is_dead]
             if ahuds:
                 confident = [t for t in ahuds if t.confidence > 0.0]
                 if confident:
-                    ally_lane_hp = sum(t.hp_ratio for t in confident) / len(confident)
+                    ally_lane_hp = max(0.12, sum(t.hp_ratio for t in confident) / len(confident))
             elif ally_laners and all(p.is_dead for p in ally_laners):
                 ally_lane_hp = 0.0
         elif ally_laners and all(p.is_dead for p in ally_laners):

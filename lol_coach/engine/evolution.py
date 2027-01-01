@@ -397,7 +397,9 @@ class MatchExperienceRecorder:
             burned_fl = ex.start_flash_ready and (hud is not None) and (not cur_flash)
             heavy_trade_with_ganker = ex.had_close_ganker and ((ex.start_hp - ex.min_hp_seen) >= 0.22 or burned_fl)
             if died or heavy_trade_with_ganker or dt >= self.GANK_HORIZON_SEC:
-                y = 1 if (died or heavy_trade_with_ganker or ex.had_close_ganker) else 0
+                # Match pro-dataset ground truth 1:1: only count genuine gank danger (died, burned flash, or >=22% HP chunk with ganker close),
+                # never label harmless mid-game chases where our Mid takes 0 damage as "got ganked"!
+                y = 1 if (died or heavy_trade_with_ganker) else 0
                 self._append_experience(
                     {
                         "task": "gank",
@@ -426,12 +428,16 @@ class MatchExperienceRecorder:
             mid_tr and mid_tr.visible and mid_tr.x is not None and mid_tr.y is not None
             and math.hypot(mid_tr.x - (0.06 if game_state.ally_team == "ORDER" else 0.94), mid_tr.y - (0.94 if game_state.ally_team == "ORDER" else 0.06)) <= 0.14
         )
+        near_mid_lane = True
+        if mid_tr and mid_tr.visible and mid_tr.x is not None and mid_tr.y is not None:
+            near_mid_lane = (abs((mid_tr.x + mid_tr.y) - 1.0) / math.sqrt(2.0)) <= 0.22
         if (
             gank_features is not None
             and t >= 115.0
             and ap is not None
             and not ap.is_dead
             and not in_fountain
+            and near_mid_lane
             and (t - self._last_gank_sample_t) >= self.GANK_SAMPLE_EVERY_SEC
         ):
             self._last_gank_sample_t = t

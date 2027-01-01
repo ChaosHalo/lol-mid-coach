@@ -229,6 +229,20 @@ class HUDScanner:
             else:
                 peak_v = prev_peak
 
+            # Guard against misaligned/dark ability-bar ROI locking Flash/R permanently ON_COOLDOWN:
+            # Never claim ON_COOLDOWN unless this slot was observed bright (READY) at least once!
+            if slot not in self._peak_v:
+                self._cd_started_at[slot] = None
+                results[slot] = AbilityCDState(
+                    slot=slot,
+                    label=labels[slot],
+                    level=lv,
+                    ready=True,
+                    status="UNKNOWN",
+                    confidence=0.0,
+                )
+                continue
+
             # Ready vs On-Cooldown classification
             is_dark = mean_v < max(68.0, peak_v * 0.68)
             is_swept = (mean_v < peak_v * 0.82) and (cd_tint_ratio > 0.45)
@@ -240,6 +254,18 @@ class HUDScanner:
                     started = t
                     self._cd_started_at[slot] = started
                 elapsed = max(0.0, t - started)
+                # Hard sanity cap: a cooldown cannot stay stuck longer than its real max CD (e.g., ROI shifted/alt-tab)
+                if elapsed > base_cds[slot] * 1.08:
+                    self._cd_started_at[slot] = None
+                    results[slot] = AbilityCDState(
+                        slot=slot,
+                        label=labels[slot],
+                        level=lv,
+                        ready=True,
+                        status="UNKNOWN",
+                        confidence=0.0,
+                    )
+                    continue
                 rem = max(0.0, base_cds[slot] - elapsed)
                 conf = round(min(1.0, max(0.55, cd_tint_ratio + 0.25)), 2)
                 results[slot] = AbilityCDState(

@@ -665,13 +665,25 @@ class TacticalGuideStabilizer:
         )
 
         # ------------------------------------------------------------------
-        # 1) Stabilize MoveGuidance (prevent arrow whipping between actions)
+        # 1) Stabilize MoveGuidance (prevent arrow whipping, NEVER hold a contradicting roam arrow!)
         # ------------------------------------------------------------------
         raw_move_key = f"{raw.move.action_type}:{raw.move.color}"
-        urgent_move = gank.level == "CRITICAL" or raw.move.action_type in ("ROAM_TOP", "ROAM_BOT", "LEAVE_BASE")
-        if self._cur_move is None:
+        contradicting_hold = bool(
+            self._cur_move is not None
+            and self._cur_move.action_type in ("ROAM_TOP", "ROAM_BOT")
+            and gank.level in ("HIGH", "CRITICAL")
+            and wave.action in ("FREEZE_HOLD", "PLAY_SAFE")
+        )
+        urgent_move = (
+            contradicting_hold
+            or gank.level == "CRITICAL"
+            or raw.move.action_type in ("ROAM_TOP", "ROAM_BOT", "LEAVE_BASE")
+        )
+        if self._cur_move is None or contradicting_hold:
             self._cur_move = raw.move
             self._cur_move_since_t = t
+            self._cand_move_key = None
+            self._cand_move_hits = 0
         else:
             cur_key = f"{self._cur_move.action_type}:{self._cur_move.color}"
             if raw_move_key == cur_key:

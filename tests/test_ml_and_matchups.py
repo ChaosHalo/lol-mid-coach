@@ -511,3 +511,59 @@ def test_feature_engineering_v3_dims_and_platt_calibration() -> None:
     m_id = _CompactGBDT({"name": "t", "features": ["a"], "init_score": 0.0, "trees": [{"f": [-2], "t": [-2.0], "l": [-1], "r": [-1], "v": [1.0]}]})
     m_cal = _CompactGBDT({"name": "t", "features": ["a"], "init_score": 0.0, "trees": [{"f": [-2], "t": [-2.0], "l": [-1], "r": [-1], "v": [1.0]}], "cal_a": 1.5, "cal_b": 0.2})
     assert m_cal.predict_proba([0.0]) > m_id.predict_proba([0.0])
+
+
+def test_live_match_forensic_fixes_fog_dist_hud_contradiction_and_self_rescue() -> None:
+    from lol_coach.capture import DemoScenarioProvider
+    from lol_coach.engine.pro_ml_model import ProEsportsMLModels
+    from lol_coach.engine.tactical_guide import TacticalGuideStabilizer
+    from lol_coach.engine.wave_clock import compute_wave_clock
+    from lol_coach.models import GankAssessment, LaneWavePositions, MinimapSnapshot, RoamOpportunity, TrackedChampion, WaveDecision
+    from lol_coach.vision.hud_scanner import HUDScanner
+
+    demo = DemoScenarioProvider(demo_champion="Pantheon")
+    gs, _ = demo.build_at_time(880.0)
+
+    # 1) Fog distance NEVER collapses to 0.08 after 60s unspotted (prevents 71.6% false-alarm skew!)
+    ml = ProEsportsMLModels()
+    mm_long_fog = MinimapSnapshot(
+        game_time=880.0,
+        champions={
+            "Pantheon": TrackedChampion("Pantheon", "潘森", "ORDER", "MIDDLE", visible=True, x=0.52, y=0.48),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=False, last_seen_x=0.35, last_seen_y=0.35, last_seen_time=820.0),
+        },
+        waves=LaneWavePositions(top=0.5, mid=0.55, bot=0.5),
+    )
+    ml.predict_gank_probability(gs, mm_long_fog, 0.55, wave_clock=compute_wave_clock(gs))
+    assert ml.last_gank_vec is not None
+    assert ml.last_gank_vec[5] >= 0.36  # Regressed cleanly toward map prior (~0.42), NOT 0.08!
+
+    # 2) Dark misaligned ability_bar ROI NEVER locks Flash/R permanently ON_COOLDOWN before seeing a bright icon!
+    dark_ab = np.full((48, 292, 3), 20, dtype=np.uint8)
+    scanner = HUDScanner()
+    hud = scanner.update(dark_ab, None, gs, mm_long_fog, include_preview=False)
+    assert hud.own_flash_ready is True
+    assert hud.abilities["D"].status == "UNKNOWN"
+    assert hud.abilities["F"].status == "UNKNOWN"
+
+    # 3) Stabilizer IMMEDIATELY aborts held ROAM_BOT arrow on Tick 1 when HIGH gank + FREEZE_HOLD arrives (0 contradictions!)
+    stab = TacticalGuideStabilizer()
+    wc = compute_wave_clock(gs)
+    roam_bot = RoamOpportunity("BOT", "下路", 82.0, True, True, True)
+    g1 = stab.update(
+        gs, mm_long_fog, wc,
+        GankAssessment(18.0, "LOW", "CENTER", "中线", None),
+        WaveDecision("FAST_PUSH", "快推", "MEDIUM", 25, False),
+        roam_bot,
+    )
+    assert g1.move.action_type == "ROAM_BOT"
+
+    # Next tick (0.125s later!): gank spikes to HIGH & wave switches to FREEZE_HOLD -> MUST NOT hold ROAM_BOT!
+    gs_next, _ = demo.build_at_time(880.125)
+    g2 = stab.update(
+        gs_next, mm_long_fog, compute_wave_clock(gs_next),
+        GankAssessment(66.0, "HIGH", "TOP", "靠上半区站位", "敌方打野 盲僧"),
+        WaveDecision("FREEZE_HOLD", "控线防 Gank", "HIGH", 25, False),
+        roam_bot,
+    )
+    assert g2.move.action_type not in ("ROAM_TOP", "ROAM_BOT")
