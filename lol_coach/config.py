@@ -33,7 +33,7 @@ class CaptureConfig:
         default_factory=lambda: MinimapROI(left=1636, top=715, width=278, height=78)
     )
     hud_scan_enabled: bool = True
-    fps: float = 4.0
+    fps: float = 8.0
 
 
 @dataclass

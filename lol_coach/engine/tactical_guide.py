@@ -492,10 +492,10 @@ class TacticalGuideStabilizer:
 
     def __init__(
         self,
-        move_hold_sec: float = 4.0,
+        move_hold_sec: float = 2.5,
         ward_hold_sec: float = 8.0,
-        origin_alpha: float = 0.22,
-        origin_deadzone: float = 0.022,
+        origin_alpha: float = 0.78,
+        origin_deadzone: float = 0.011,
     ) -> None:
         self.move_hold_sec = move_hold_sec
         self.ward_hold_sec = ward_hold_sec
@@ -535,11 +535,22 @@ class TacticalGuideStabilizer:
             if tr and tr.visible and tr.x is not None and tr.y is not None:
                 raw_pt = (float(tr.x), float(tr.y))
 
+        if ally_mid and ally_mid.is_dead:
+            fountain_pt = _side_pt((0.06, 0.94), game_state.ally_team)
+            self._origin = fountain_pt
+            return self._origin
+
         if raw_pt is None:
-            if self._origin is not None and (t - self._origin_last_seen_t) <= 3.0:
+            # Hold last smooth origin for up to 2.5s if CV briefly loses sight;
+            # beyond 2.5s, fall back to last_seen_x/y or Mid default so origin never freezes at an ancient spot!
+            if self._origin is not None and (t - self._origin_last_seen_t) <= 2.5:
                 return self._origin
-            if self._origin is None:
-                self._origin = default_pt
+            if ally_mid:
+                tr = minimap.champions.get(ally_mid.champ_id)
+                if tr and tr.last_seen_x is not None and tr.last_seen_y is not None and (t - (tr.last_seen_time or 0.0)) <= 6.0:
+                    self._origin = (round(float(tr.last_seen_x), 3), round(float(tr.last_seen_y), 3))
+                    return self._origin
+            self._origin = default_pt
             return self._origin
 
         self._origin_last_seen_t = t
@@ -549,10 +560,11 @@ class TacticalGuideStabilizer:
 
         dist = math.hypot(raw_pt[0] - self._origin[0], raw_pt[1] - self._origin[1])
 
-        if dist > 0.28:
+        # Reject 1-frame impossible CV false-match teleports (> 30% of map in one tick) unless confirmed 2 ticks in a row
+        if dist > 0.30:
             if (
                 self._pending_jump_pt is not None
-                and math.hypot(raw_pt[0] - self._pending_jump_pt[0], raw_pt[1] - self._pending_jump_pt[1]) < 0.10
+                and math.hypot(raw_pt[0] - self._pending_jump_pt[0], raw_pt[1] - self._pending_jump_pt[1]) < 0.12
             ):
                 self._pending_jump_hits += 1
             else:
@@ -568,10 +580,12 @@ class TacticalGuideStabilizer:
         self._pending_jump_pt = None
         self._pending_jump_hits = 0
 
+        # Tiny deadzone (< ~3px on 340px minimap) avoids standing micro-jitter while keeping walking instant!
         if dist < self.origin_deadzone:
             return self._origin
 
-        a = self.origin_alpha
+        # Fast-track medium/large real movement (> 0.045) immediately so arrow origin never lags behind you!
+        a = 0.92 if dist >= 0.045 else self.origin_alpha
         nx = self._origin[0] + a * (raw_pt[0] - self._origin[0])
         ny = self._origin[1] + a * (raw_pt[1] - self._origin[1])
         self._origin = (round(nx, 3), round(ny, 3))

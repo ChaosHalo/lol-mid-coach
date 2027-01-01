@@ -25,6 +25,7 @@ HWND_TOPMOST = ctypes.c_void_p(-1)
 
 LWA_COLORKEY = 0x00000001
 LWA_ALPHA = 0x00000002
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 SW_HIDE = 0
 SW_SHOWNOACTIVATE = 4
@@ -158,6 +159,8 @@ if sys.platform == "win32":
     _user32.RegisterHotKey.restype = wintypes.BOOL
     _user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
     _user32.UnregisterHotKey.restype = wintypes.BOOL
+    _user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+    _user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
 
     _gdi32.CreateSolidBrush.argtypes = [wintypes.COLORREF]
     _gdi32.CreateSolidBrush.restype = wintypes.HBRUSH
@@ -409,8 +412,17 @@ class Win32ScreenOverlay:
 
             if self._hwnd_minimap:
                 _user32.SetLayeredWindowAttributes(self._hwnd_minimap, COLORKEY_BLACK, 0, LWA_COLORKEY)
+                # Exclude overlay from mss screen capture so our own arrows/tags NEVER occlude YOLO/CV tracking!
+                try:
+                    _user32.SetWindowDisplayAffinity(self._hwnd_minimap, WDA_EXCLUDEFROMCAPTURE)
+                except Exception:
+                    pass
             if self._hwnd_banner:
                 _user32.SetLayeredWindowAttributes(self._hwnd_banner, 0, 224, LWA_ALPHA)
+                try:
+                    _user32.SetWindowDisplayAffinity(self._hwnd_banner, WDA_EXCLUDEFROMCAPTURE)
+                except Exception:
+                    pass
                 # Register Alt+1..Alt+5 global hotkeys to mark enemy Top/JG/Mid/Bot/Sup Flash in-game
                 if self.on_flash_hotkey is not None:
                     for idx in range(5):
@@ -561,6 +573,15 @@ class Win32ScreenOverlay:
                     pen = _gdi32.CreatePen(PS_SOLID, 3, col)
                     old_pen = _gdi32.SelectObject(hdc, pen)
                     pts = [(int(px * w), int(py * h)) for px, py in guide.move.waypoints]
+                    # Trim start slightly outside hero portrait circle so the arrow never covers your own face
+                    sx, sy = pts[0]
+                    nx0, ny0 = pts[1]
+                    seg_len = math.hypot(nx0 - sx, ny0 - sy)
+                    trim = min(max(10.0, w * 0.042), seg_len * 0.45)
+                    if seg_len > trim + 4.0:
+                        sx = int(sx + (nx0 - sx) * (trim / seg_len))
+                        sy = int(sy + (ny0 - sy) * (trim / seg_len))
+                        pts[0] = (sx, sy)
                     _gdi32.MoveToEx(hdc, pts[0][0], pts[0][1], None)
                     for x, y in pts[1:]:
                         _gdi32.LineTo(hdc, x, y)

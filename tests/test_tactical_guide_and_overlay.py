@@ -238,3 +238,21 @@ def test_unified_zero_contradiction_banner_and_smart_non_repetitive_wards() -> N
     g_f = evaluate_tactical_guide(gs2, mm_fount, compute_wave_clock(gs2), gk_f, wv_f, None)
     assert g_f.move.action_type == "LEAVE_BASE"
     assert g_f.wards == []
+
+    # 5) Fast responsive origin tracking: walking across river updates arrow start immediately without lag!
+    stab_fast = TacticalGuideStabilizer()
+    mm_a = MinimapSnapshot(
+        game_time=320.0,
+        champions={"Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50)},
+        waves=LaneWavePositions(top=0.5, mid=0.5, bot=0.5),
+    )
+    g_a = stab_fast.update(gs2, mm_a, compute_wave_clock(gs2), gk_f, wv_f, None)
+    assert g_a.move.waypoints[0] == (0.5, 0.5)
+    mm_b = MinimapSnapshot(
+        game_time=320.25,
+        champions={"Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.62, y=0.60)},
+        waves=LaneWavePositions(top=0.5, mid=0.5, bot=0.5),
+    )
+    g_b = stab_fast.update(gs2, mm_b, compute_wave_clock(gs2), gk_f, wv_f, None)
+    # Must track >= 85% of the movement in ONE single tick (zero rubber-band lag!)
+    assert g_b.move.waypoints[0][0] >= 0.60 and g_b.move.waypoints[0][1] >= 0.58

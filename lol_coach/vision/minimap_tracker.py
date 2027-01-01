@@ -301,11 +301,11 @@ class MinimapTracker:
             patch = frame[y1:y2, x1:x2]
             candidates.append((nx, ny, radius / min_dim, patch))
 
-        # Non-max deduplication for closely spaced peaks
-        deduped: List[Tuple[float, float, float, np.ndarray]] = []
+        # Non-max deduplication for closely spaced peaks (6-tuple with optional YOLO cid & conf)
+        deduped: List[Tuple[float, float, float, np.ndarray, Optional[str], float]] = []
         for cand in sorted(candidates, key=lambda c: c[2], reverse=True):
             if all(math.hypot(cand[0] - d[0], cand[1] - d[1]) > 0.022 for d in deduped):
-                deduped.append(cand)
+                deduped.append((cand[0], cand[1], cand[2], cand[3], None, 0.0))
         return deduped[:5]
 
     def _detect_yolo_candidates(
@@ -313,8 +313,11 @@ class MinimapTracker:
         frame: np.ndarray,
         game_state: GameState,
         alive_champ_ids: List[str],
-    ) -> Tuple[List[Tuple[float, float, float, np.ndarray]], List[Tuple[float, float, float, np.ndarray]]]:
-        """Run 10-champion-constrained YOLOv11-ONNX minimap detection and split into enemy vs ally candidates."""
+    ) -> Tuple[
+        List[Tuple[float, float, float, np.ndarray, Optional[str], float]],
+        List[Tuple[float, float, float, np.ndarray, Optional[str], float]],
+    ]:
+        """Run 10-champion-constrained YOLOv11-ONNX minimap detection and preserve exact predicted champ IDs."""
         if self._yolo is None or not self._yolo.ready:
             return [], []
         h, w = frame.shape[:2]
@@ -322,9 +325,9 @@ class MinimapTracker:
         dets = self._yolo.detect_champions(frame, active_champ_ids=alive_champ_ids)
         ally_ids = {p.champ_id for p in game_state.allies() if not p.is_dead}
         enemy_ids = {p.champ_id for p in game_state.enemies() if not p.is_dead}
-        enemies: List[Tuple[float, float, float, np.ndarray]] = []
-        allies: List[Tuple[float, float, float, np.ndarray]] = []
-        for cx, cy, r, _conf, norm_cid in dets:
+        enemies: List[Tuple[float, float, float, np.ndarray, Optional[str], float]] = []
+        allies: List[Tuple[float, float, float, np.ndarray, Optional[str], float]] = []
+        for cx, cy, r, conf, norm_cid in dets:
             nx, ny = cx / float(w), cy / float(h)
             if nx < 0.03 or nx > 0.97 or ny < 0.03 or ny > 0.97:
                 continue
@@ -351,7 +354,7 @@ class MinimapTracker:
             core = patch[max(0, (y2 - y1) // 4) : max(2, (y2 - y1) * 3 // 4), max(0, (x2 - x1) // 4) : max(2, (x2 - x1) * 3 // 4)]
             if core.size > 0 and float(cv2.cvtColor(core, cv2.COLOR_BGR2GRAY).std()) < 10.0:
                 continue
-            item = (nx, ny, r / min_dim, patch)
+            item = (nx, ny, r / min_dim, patch, norm_cid, float(conf))
             if is_enemy:
                 enemies.append(item)
             else:
@@ -360,9 +363,9 @@ class MinimapTracker:
 
     @staticmethod
     def _merge_candidates(
-        primary: List[Tuple[float, float, float, np.ndarray]],
-        secondary: List[Tuple[float, float, float, np.ndarray]],
-    ) -> List[Tuple[float, float, float, np.ndarray]]:
+        primary: List[Tuple[float, float, float, np.ndarray, Optional[str], float]],
+        secondary: List[Tuple[float, float, float, np.ndarray, Optional[str], float]],
+    ) -> List[Tuple[float, float, float, np.ndarray, Optional[str], float]]:
         """Fuse YOLOv11 high-precision boxes with OpenCV fallback without duplicating overlapping circles."""
         merged = list(primary)
         for cand in secondary:
@@ -372,7 +375,7 @@ class MinimapTracker:
 
     def _assign_candidates(
         self,
-        candidates: List[Tuple[float, float, float, np.ndarray]],
+        candidates: List[Tuple[float, float, float, np.ndarray, Optional[str], float]],
         team_players: List[PlayerInfo],
         game_state: GameState,
     ) -> int:
@@ -389,31 +392,40 @@ class MinimapTracker:
         cand_feats = [_extract_feature(c[3]) for c in candidates]
         scores: List[Tuple[float, int, PlayerInfo]] = []
 
-        for ci, (nx, ny, _, _) in enumerate(candidates):
+        for ci, (nx, ny, _, _, yolo_cid, yolo_conf) in enumerate(candidates):
             zone = classify_zone(nx, ny, game_state.ally_team)
             for p in team_players:
                 tr = self._tracks[p.champ_id]
-                # 1) Appearance similarity (when template icon is available)
+                # 1) Exact YOLOv11 champion-ID match (massive reliability even with white move lines across portrait!)
+                if yolo_cid is not None:
+                    if yolo_cid == p.champ_id:
+                        yolo_bonus = 0.58 * max(0.45, yolo_conf)
+                    else:
+                        yolo_bonus = -0.30
+                else:
+                    yolo_bonus = 0.0
+
+                # 2) Appearance similarity (when template icon is available)
                 if p.champ_id in self._templates:
                     app_score = _feature_similarity(cand_feats[ci], self._templates[p.champ_id])
                 else:
                     app_score = 0.45
 
-                # 2) Temporal spatial continuity bonus (rewards staying close to last known position)
+                # 3) Temporal spatial continuity bonus (rewards staying close to last known position)
                 spatial_bonus = 0.0
                 if tr.last_seen_x is not None and tr.last_seen_y is not None and tr.last_seen_time is not None:
                     dt = max(0.2, game_state.game_time - tr.last_seen_time)
                     dist = math.hypot(nx - tr.last_seen_x, ny - tr.last_seen_y)
-                    max_reach = min(0.65, 0.08 + dt * 0.032)
+                    max_reach = min(0.65, 0.09 + dt * 0.036)
                     if dist <= max_reach:
-                        spatial_bonus = 0.18 * (1.0 - dist / max_reach)
+                        spatial_bonus = 0.16 * (1.0 - dist / max_reach)
                     else:
-                        spatial_bonus = -0.10
+                        spatial_bonus = -0.08
 
-                # 3) Mild lane-role prior (especially helpful early game or offline without icons)
+                # 4) Mild lane-role prior (especially helpful early game or offline without icons)
                 role_bonus = self._role_zone_bonus(p.role, zone)
 
-                total = app_score + spatial_bonus + role_bonus
+                total = app_score + yolo_bonus + spatial_bonus + role_bonus
                 scores.append((total, ci, p))
 
         # Greedy best-first 1-to-1 matching
@@ -422,27 +434,22 @@ class MinimapTracker:
         used_champs: set = set()
         matched = 0
 
-        for score, ci, p in scores:
-            if ci in used_cands or p.champ_id in used_champs:
-                continue
-            if score < self.config.min_match_confidence:
-                continue
-            used_cands.add(ci)
-            used_champs.add(p.champ_id)
-
-            nx, ny, _, _ = candidates[ci]
-            tr = self._tracks[p.champ_id]
+        def _commit_match(ci_idx: int, pl: PlayerInfo, match_score: float) -> None:
+            nonlocal matched
+            used_cands.add(ci_idx)
+            used_champs.add(pl.champ_id)
+            nx, ny, _, _, _, _ = candidates[ci_idx]
+            tr = self._tracks[pl.champ_id]
             now = game_state.game_time
-
             if tr.last_seen_x is not None and tr.last_seen_y is not None and tr.last_seen_time is not None:
                 dt = now - tr.last_seen_time
-                if 0.15 <= dt <= 4.0:
+                if 0.10 <= dt <= 4.0:
                     tr.vx = 0.5 * tr.vx + 0.5 * ((nx - tr.last_seen_x) / dt)
                     tr.vy = 0.5 * tr.vy + 0.5 * ((ny - tr.last_seen_y) / dt)
                 else:
                     tr.vx, tr.vy = 0.0, 0.0
-                # Mild smoothing on rapid consecutive frames
-                alpha = 0.72 if dt < 1.5 else 1.0
+                # Active player gets near-raw instant position (0.90) so arrow origin never lags behind you!
+                alpha = (0.90 if pl.is_active_player else 0.78) if dt < 1.5 else 1.0
                 nx = alpha * nx + (1.0 - alpha) * tr.last_seen_x
                 ny = alpha * ny + (1.0 - alpha) * tr.last_seen_y
 
@@ -452,9 +459,31 @@ class MinimapTracker:
             tr.last_seen_x = tr.x
             tr.last_seen_y = tr.y
             tr.last_seen_time = now
-            tr.confidence = round(min(1.0, score), 3)
+            tr.confidence = round(min(1.0, max(0.0, match_score)), 3)
             tr.zone = classify_zone(tr.x, tr.y, game_state.ally_team)
             matched += 1
+
+        for score, ci, p in scores:
+            if ci in used_cands or p.champ_id in used_champs:
+                continue
+            if score < self.config.min_match_confidence:
+                continue
+            _commit_match(ci, p, score)
+
+        # Active-player rescue: our own alive champion is NEVER in fog of war!
+        # If 1+ ally circles went unmatched (e.g., white move-line crossed our face lowering histogram similarity),
+        # assign the best remaining ally circle to our active player cleanly.
+        rem_players = [p for p in team_players if p.champ_id not in used_champs]
+        rem_cands = [ci for ci in range(len(candidates)) if ci not in used_cands]
+        if rem_players and rem_cands:
+            ap = next((p for p in rem_players if p.is_active_player), None)
+            if ap is not None:
+                best_ap = max(
+                    ((sc, ci) for sc, ci, p in scores if p.champ_id == ap.champ_id and ci in rem_cands),
+                    default=None,
+                )
+                if best_ap is not None and (best_ap[0] >= 0.24 or (len(rem_players) == 1 and len(rem_cands) == 1)):
+                    _commit_match(best_ap[1], ap, max(0.55, best_ap[0]))
 
         return matched
 
@@ -474,7 +503,7 @@ class MinimapTracker:
         self,
         hsv: np.ndarray,
         ally_team: str,
-        ignore_circles: List[Tuple[float, float, float, np.ndarray]],
+        ignore_circles: List[Tuple],
         tracks: Optional[Dict[str, TrackedChampion]] = None,
     ) -> LaneWavePositions:
         """Detect rough minion wave clash fronts along Top, Mid, and Bot lanes from minimap pixels."""
@@ -489,7 +518,8 @@ class MinimapTracker:
         # Erase champion icon circles so champion rings don't pollute minion wave estimation
         min_dim = float(min(h, w))
         max_erase_r = int(min_dim * 0.065)
-        for nx, ny, nr, _ in ignore_circles:
+        for cand in ignore_circles:
+            nx, ny, nr = cand[0], cand[1], cand[2]
             cx, cy = int(nx * w), int(ny * h)
             rad = min(max_erase_r, int(nr * min_dim * 1.12) + 1)
             cv2.circle(red_mask, (cx, cy), rad, 0, -1)
