@@ -152,9 +152,9 @@ class BattlefieldAdapter:
 
         # 3) Classify real-time Battlefield Regime with hysteresis
         obj_active = bool(
-            wave_clock.upcoming_objective in ("小龙", "巢虫", "峡谷先锋", "大龙")
+            wave_clock.upcoming_objective in ("小龙", "龙魂团", "远古龙", "巢虫", "峡谷先锋", "大龙")
             and wave_clock.seconds_to_objective is not None
-            and wave_clock.seconds_to_objective <= 50.0
+            and wave_clock.seconds_to_objective <= 55.0
             and t >= 250.0
         )
         total_towers = int(game_state.ally_towers + game_state.enemy_towers)

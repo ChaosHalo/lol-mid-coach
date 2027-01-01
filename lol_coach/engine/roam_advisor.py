@@ -331,6 +331,140 @@ def _evaluate_lane(
     )
 
 
+def _evaluate_mid_late_half_map(
+    lane: str,
+    game_state: GameState,
+    minimap: MinimapSnapshot,
+    wave_clock: WaveClockState,
+    hud: Optional[HUDSnapshot] = None,
+    enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
+    roam_threshold: float = 66.0,
+) -> RoamOpportunity:
+    """Mid/Late-game (>=14:00 or >=3 towers) half-map pick-off & teamfight reinforcement evaluator."""
+    lane_zh = "上半区(大龙侧)" if lane == "TOP" else "下半区(小龙侧)"
+    ally_mid = game_state.active_player()
+    mid_prof = get_champion_profile(ally_mid.champ_id, "MIDDLE") if ally_mid else get_champion_profile("Pantheon", "MIDDLE")
+    reasons: List[str] = []
+
+    def _in_half(x: float, y: float) -> bool:
+        return (x + y < 0.98) if lane == "TOP" else (x + y > 1.02)
+
+    allies_in_half: List[PlayerInfo] = []
+    for ap in game_state.allies():
+        if ap.is_dead or (ally_mid and ap.champ_id == ally_mid.champ_id):
+            continue
+        tr = minimap.champions.get(ap.champ_id)
+        if tr and tr.visible and tr.x is not None and tr.y is not None and _in_half(tr.x, tr.y):
+            allies_in_half.append(ap)
+
+    enemies_in_half: List[PlayerInfo] = []
+    isolated_targets: List[PlayerInfo] = []
+    for ep in game_state.enemies():
+        if ep.is_dead:
+            continue
+        tr = minimap.champions.get(ep.champ_id)
+        if tr and tr.visible and tr.x is not None and tr.y is not None and _in_half(tr.x, tr.y):
+            enemies_in_half.append(ep)
+            # Check if this visible enemy is away from enemy teammates (pick-off target!)
+            close_et = sum(
+                1 for e2 in game_state.enemies()
+                if not e2.is_dead and e2.champ_id != ep.champ_id
+                and (minimap.champions.get(e2.champ_id) is not None)
+                and minimap.champions[e2.champ_id].visible
+                and minimap.champions[e2.champ_id].x is not None
+                and minimap.champions[e2.champ_id].y is not None
+                and math.hypot(minimap.champions[e2.champ_id].x - tr.x, minimap.champions[e2.champ_id].y - tr.y) < 0.25
+            )
+            if close_et == 0:
+                isolated_targets.append(ep)
+
+    score = 24.0
+    is_pick = False
+    ally_cluster = len(allies_in_half) >= 2
+
+    # 1) Isolated pick-off enemy in this half-map!
+    if isolated_targets:
+        tgt = isolated_targets[0]
+        is_pick = True
+        score += 26.0
+        reasons.append(f"敌方{tgt.zh_name}在{lane_zh}落单露头，具备抓单秒杀机会")
+        if enemy_flashes and any(
+            ef.champ_id == tgt.champ_id and ef.status in ("ON_COOLDOWN", "SOON_READY", "NO_FLASH")
+            for ef in enemy_flashes
+        ):
+            score += 14.0
+            reasons.append(f"落单目标{tgt.zh_name}无闪现，集火必杀！")
+    elif len(enemies_in_half) >= 2 and len(allies_in_half) >= 2:
+        score += 22.0
+        reasons.append(f"{lane_zh}双方多人集结({len(allies_in_half)}v{len(enemies_in_half)})，需立刻靠拢支援团战")
+
+    # 2) Numbers advantage in this half-map
+    if len(allies_in_half) > len(enemies_in_half) and len(enemies_in_half) >= 1:
+        score += 16.0
+        reasons.append(f"{lane_zh}我方人数占优，靠拢即可打多打少")
+    elif len(enemies_in_half) >= 3 and len(allies_in_half) == 0:
+        score -= 22.0
+        reasons.append(f"敌方多人在{lane_zh}抱团，切勿单人硬上")
+
+    # 3) Major Objective priority in this half-map (Baron/Herald = TOP, Drake/Soul/Elder = BOT)
+    obj = wave_clock.upcoming_objective
+    obj_sec = wave_clock.seconds_to_objective
+    if obj_sec is not None and obj_sec <= 65.0:
+        if lane == "TOP" and obj in ("大龙", "峡谷先锋", "巢虫"):
+            score += 18.0
+            reasons.append(f"{obj}即将刷新({max(0, int(obj_sec))}s)，{lane_zh}是核心争夺半区")
+        elif lane == "BOT" and obj in ("小龙", "龙魂团", "远古龙"):
+            score += 18.0
+            reasons.append(f"{obj}即将刷新({max(0, int(obj_sec))}s)，{lane_zh}是核心争夺半区")
+
+    # 4) Semi-global R readiness (Pantheon / Kled / Galio)
+    r_state = hud.abilities.get("R") if hud is not None else None
+    ult_ready = bool(
+        ally_mid
+        and game_state.is_ult_learned()
+        and mid_prof.semi_global_ult
+        and not (r_state is not None and r_state.status in ("UNLEARNED", "ON_COOLDOWN"))
+    )
+    if ult_ready and (is_pick or ally_cluster):
+        score += 14.0
+        verb = mid_prof.ult_verb or "半图大招支援"
+        reasons.append(f"{mid_prof.zh_name}大招就绪，可直接{verb}{lane_zh}打多打少")
+
+    # 5) Own low HP or team severely down in alive count -> hold back
+    ally_alive = sum(1 for p in game_state.allies() if not p.is_dead)
+    enemy_alive = sum(1 for p in game_state.enemies() if not p.is_dead)
+    if game_state.active_vitals.hp_ratio < 0.45:
+        score -= 24.0
+        reasons.append("自身血量偏低，先回城补状态再参团")
+    if ally_alive <= enemy_alive - 2:
+        score -= 26.0
+        reasons.append("我方减员人数劣势，暂不主动开团")
+
+    final_score = round(max(0.0, min(100.0, score)), 1)
+    recommended = final_score >= roam_threshold and (is_pick or ally_cluster or (obj_sec is not None and obj_sec <= 55.0))
+    callout = ""
+    if recommended:
+        if ult_ready and mid_prof.ult_verb and is_pick:
+            callout = f"{mid_prof.zh_name}有大！{lane_zh}敌方落单，靠拢直接{mid_prof.ult_verb}抓单开团！"
+        elif is_pick:
+            callout = f"{lane_zh}抓单窗口出现！立刻靠拢联动队友秒杀落单目标"
+        elif obj and obj_sec is not None and obj_sec <= 65.0:
+            callout = f"立刻向{lane_zh}集结，抢占{obj}视野与先手开团！"
+        else:
+            callout = f"{lane_zh}即将爆发团战，立刻靠拢支援队友"
+
+    return RoamOpportunity(
+        lane=lane,
+        lane_zh=lane_zh,
+        score=final_score,
+        recommended=recommended,
+        enemy_overextended=is_pick,
+        ally_jg_nearby=ally_cluster,
+        reasons=reasons[:5],
+        callout=callout,
+    )
+
+
 def evaluate_roam_opportunities(
     game_state: GameState,
     minimap: MinimapSnapshot,
@@ -339,6 +473,14 @@ def evaluate_roam_opportunities(
     enemy_flashes: Optional[List[EnemyFlashTimer]] = None,
     roam_threshold: float = 66.0,
 ) -> Tuple[RoamOpportunity, RoamOpportunity]:
+    if game_state.is_mid_late_game():
+        top_opp = _evaluate_mid_late_half_map(
+            "TOP", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes, roam_threshold=roam_threshold
+        )
+        bot_opp = _evaluate_mid_late_half_map(
+            "BOT", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes, roam_threshold=roam_threshold
+        )
+        return top_opp, bot_opp
     top_opp = _evaluate_lane(
         "TOP", game_state, minimap, wave_clock, hud=hud, enemy_flashes=enemy_flashes, roam_threshold=roam_threshold
     )

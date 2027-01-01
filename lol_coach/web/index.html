@@ -541,7 +541,7 @@
     <div>
       <div class="card">
         <h2>
-          <span>被 Gank 风险评估</span>
+          <span id="gankCardTitle">被 Gank 风险评估</span>
           <span id="primaryThreat" style="color:var(--orange);font-size:12px;">--</span>
         </h2>
         <div class="gank-hero">
@@ -563,7 +563,7 @@
 
       <div class="card">
         <h2>
-          <span>每波兵线推 / 控决策</span>
+          <span id="waveCardTitle">每波兵线推 / 控决策</span>
           <span id="waveTimer" style="color:var(--gold);font-size:12px;">--</span>
         </h2>
         <div class="meta-chips" id="waveChips"></div>
@@ -623,11 +623,11 @@
     <!-- Right Column: Roam Opportunities + Voice Alert Log -->
     <div>
       <div class="card">
-        <h2><span>抓边线（Roam）机会评分</span></h2>
+        <h2><span id="roamCardTitle">抓边线（Roam）机会评分</span></h2>
         <div class="roam-grid">
           <div class="roam-box" id="roamTopBox">
             <div style="display:flex;justify-content:space-between;font-size:13px;">
-              <strong>抓上路 TOP</strong>
+              <strong id="roamTopLabel">抓上路 TOP</strong>
               <span id="roamTopBadge">--</span>
             </div>
             <div class="roam-score" id="roamTopScore">--</div>
@@ -635,7 +635,7 @@
           </div>
           <div class="roam-box" id="roamBotBox">
             <div style="display:flex;justify-content:space-between;font-size:13px;">
-              <strong>抓下路 BOT</strong>
+              <strong id="roamBotLabel">抓下路 BOT</strong>
               <span id="roamBotBadge">--</span>
             </div>
             <div class="roam-score" id="roamBotScore">--</div>
@@ -1925,6 +1925,19 @@
           return `<div>${badge} <strong style="color:var(--text);">${w.name}</strong>：${w.reason}</div>`;
         }).join('');
       }
+
+      // Dynamic Laning vs Mid/Late-Game card headers so 14+ min macro reads naturally
+      const isMidLate = (gs.game_time >= 840) || (((gs.ally_towers || 0) + (gs.enemy_towers || 0)) >= 3);
+      const gTitle = document.getElementById('gankCardTitle');
+      const wTitle = document.getElementById('waveCardTitle');
+      const rTitle = document.getElementById('roamCardTitle');
+      if (gTitle) gTitle.textContent = isMidLate ? '中后期防抓单 / 多包一风险' : '被 Gank 风险评估';
+      if (wTitle) wTitle.textContent = isMidLate ? '中后期宏观运营（大龙 / 边带 / 团战）' : '每波兵线推 / 控决策';
+      if (rTitle) rTitle.textContent = isMidLate ? '半区抓单与团战支援评分' : '抓边线（Roam）机会评分';
+      const rtLbl = document.getElementById('roamTopLabel');
+      const rbLbl = document.getElementById('roamBotLabel');
+      if (rtLbl) rtLbl.textContent = isMidLate ? '上半区 (大龙侧)' : '抓上路 TOP';
+      if (rbLbl) rbLbl.textContent = isMidLate ? '下半区 (小龙侧)' : '抓下路 BOT';
 
       // Gank assessment
       const probEl = document.getElementById('gankProb');

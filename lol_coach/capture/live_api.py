@@ -361,6 +361,8 @@ class LiveClientAPIClient:
 
         next_drake = 300.0  # 5:00 first dragon
         next_grubs = 360.0  # 6:00 first Voidgrubs
+        next_baron = 1200.0  # 20:00 first Baron Nashor
+        baron_buff_until = {"ORDER": 0.0, "CHAOS": 0.0}
         counts = {
             "ORDER": {"towers": 0, "inhibs": 0, "dragons": 0, "barons": 0, "grubs": 0, "heralds": 0},
             "CHAOS": {"towers": 0, "inhibs": 0, "dragons": 0, "barons": 0, "grubs": 0, "heralds": 0},
@@ -369,10 +371,12 @@ class LiveClientAPIClient:
             ev_name = str(ev.get("EventName", ""))
             ev_time = float(ev.get("EventTime", 0.0) or 0.0)
             if ev_name == "DragonKill":
-                next_drake = ev_time + 300.0
                 kt = _event_killer_team(ev)
                 if kt in counts:
                     counts[kt]["dragons"] += 1
+                # After a team reaches 4 dragons (Soul), next pit spawn is Elder Dragon (+6:00 = 360s)
+                soul_claimed = max(counts["ORDER"]["dragons"], counts["CHAOS"]["dragons"]) >= 4
+                next_drake = ev_time + (360.0 if soul_claimed else 300.0)
             elif ev_name == "HordeKill":
                 next_grubs = ev_time + 240.0
                 kt = _event_killer_team(ev)
@@ -384,9 +388,11 @@ class LiveClientAPIClient:
                 if kt in counts:
                     counts[kt]["heralds"] += 1
             elif ev_name == "BaronKill":
+                next_baron = ev_time + 360.0
                 kt = _event_killer_team(ev)
                 if kt in counts:
                     counts[kt]["barons"] += 1
+                    baron_buff_until[kt] = max(baron_buff_until[kt], ev_time + 180.0)
             elif ev_name == "TurretKilled":
                 t_str = str(ev.get("TurretKilled") or "")
                 if "_T1_" in t_str or "Order" in t_str:
@@ -421,6 +427,9 @@ class LiveClientAPIClient:
             connected=True,
             next_drake_time=next_drake,
             next_grubs_time=next_grubs,
+            next_baron_time=next_baron,
+            ally_baron_buff_until=baron_buff_until.get(ally_team, 0.0),
+            enemy_baron_buff_until=baron_buff_until.get(enemy_team, 0.0),
             ally_towers=ac["towers"],
             enemy_towers=ec["towers"],
             ally_inhibs=ac["inhibs"],

@@ -42,15 +42,19 @@ _OPENING_SYSTEM_PROMPT = (
 )
 
 _TACTICAL_SYSTEM_PROMPT = (
-    "你是英雄联盟峡谷之巅/王者段位中单实时宏观教练。你必须严格以提供的【官方实时对局数据】为唯一事实依据"
-    "（严禁违背己方等级、R技能学习状态、双方装备/KDA、血蓝金币与敌方闪现CD；未学R绝不建议开大；"
+    "你是英雄联盟峡谷之巅/王者段位全阶段中单实时宏观教练。你必须严格以提供的【官方实时对局数据】为唯一事实依据"
+    "（严禁违背己方等级、R技能学习状态、双方装备/KDA、血蓝金币、双方存活人数与敌方闪现CD；未学R绝不建议开大；"
     "严禁重复推荐我方装备栏里已经拥有的成装），"
     "给出一条极简、无矛盾、立刻可执行的单一核心行动指令（不要同时让玩家既控线又游走）。\n"
-    "评分准则：当敌方打野位置明确、双方装备与兵线信息完整时 confidence 给 82-95；关键敌人在迷雾信息不全时给 60-80。\n"
+    "分阶段原则：\n"
+    "- 【对线期(<14分钟且未破3塔)】：聚焦兵线推控、换血、防敌方打野抓中与游走抓边。\n"
+    "- 【中后期运营期(>=14分钟或已破3塔)】：严禁再说“中路控线/吃镀层”！必须围绕大龙/远古龙/龙魂团提前落位、"
+    "1-3-1边带牵制与防多人包夹抓单、敌方减员时直接逼大龙或推高地、我方减员时守塔清线绝不接团、抓敌方无闪落单C位。\n"
+    "评分准则：当关键敌人位置与双方装备/存活人数明确时 confidence 给 82-95；关键敌人在迷雾信息不全时给 60-80。\n"
     "只输出严格 JSON（不要多余文字）：\n"
-    '{"wave_action":"强推|控线|慢推|推线回城|推线游走|防抓后撤|抢资源线权",'
+    '{"wave_action":"强推|控线|慢推|推线回城|推线游走|防抓后撤|抢资源线权|抱团逼龙|边带牵制|抓单开团|推塔推进|守塔止损",'
     '"priority_call":"一句极简精准的核心行动指令(<=24字，只给1个明确动作+目标/方向)",'
-    '"reasoning":["量化依据1(引用具体等级/装备/打野位置/闪现CD，<=32字)","量化依据2(<=32字)","量化依据3(<=32字)"],'
+    '"reasoning":["量化依据1(引用具体人数/大龙小龙/装备/位置/闪现CD，<=32字)","量化依据2(<=32字)","量化依据3(<=32字)"],'
     '"confidence":0到100整数}'
 )
 
@@ -446,8 +450,16 @@ class DualBrainCoach:
                     f"近90s爆发{battlefield.kills_last_90s}杀 1分钟胜率变动{battlefield.win_prob_delta_60s:+.1f}%"
                     f"{(' | ' + ', '.join(bf_extras)) if bf_extras else ''}{trig_str}\n"
                 )
+            ally_alive_cnt = sum(1 for p in gs.allies() if not p.is_dead)
+            enemy_alive_cnt = sum(1 for p in gs.enemies() if not p.is_dead)
+            phase_zh = "中后期运营/团战期" if gs.is_mid_late_game() else "前期对线期"
+            baron_buff_str = (
+                " | 【我方大龙Buff推进中】"
+                if gs.ally_has_baron_buff()
+                else (" | 【敌方大龙Buff推进中】" if gs.enemy_has_baron_buff() else "")
+            )
             prompt = (
-                f"时间 {m:02d}:{s:02d} | 第{wc.wave_number}波({'炮车波' if wc.is_cannon_wave else '普通波'}) | "
+                f"阶段:【{phase_zh}】 | 时间 {m:02d}:{s:02d} | 存活人数 我方{ally_alive_cnt} vs 敌方{enemy_alive_cnt}{baron_buff_str} | "
                 f"即将刷新资源:{wc.upcoming_objective or '无'}({wc.seconds_to_objective}s) | 团队战力差:{pow_diff:+.1f}{win_str}{obj_score}\n"
                 f"{bf_section}"
                 f"我方中单:{ally_mid.zh_name if ally_mid else ''} Lv.{eff_lv} "
@@ -460,9 +472,10 @@ class DualBrainCoach:
                 f"三路兵线进度(0己方塔~100敌方塔): 上{int(mm.waves.top*100)}% 中{int(mm.waves.mid*100)}% 下{int(mm.waves.bot*100)}%\n"
                 f"我方Tab阵容战绩: {'; '.join(ally_tab_lines)}\n"
                 f"敌方Tab阵容战绩与动向: {'; '.join(enemy_lines)}\n"
-                f"本地快脑参考: 被Gank风险{int(gank.probability)}%({gank.lean_label}), "
-                f"兵线建议={wave.label}, 抓上{int(roam_top.score)}分/抓下{int(roam_bot.score)}分。\n"
-                "请结合画面（如有）与双方Tab阵容装备战绩、自身技能CD/队友血量状态，给出当前最精准的中单决策 JSON。"
+                f"本地快脑参考: {'防抓单/包夹风险' if gs.is_mid_late_game() else '被Gank风险'}{int(gank.probability)}%({gank.lean_label}), "
+                f"核心行动={wave.label}, {'上半区抓单/团战' if gs.is_mid_late_game() else '抓上'}{int(roam_top.score)}分/"
+                f"{'下半区抓单/团战' if gs.is_mid_late_game() else '抓下'}{int(roam_bot.score)}分。\n"
+                "请结合画面（如有）与当前阶段（对线期 vs 中后期运营期）、双方存活人数/大龙小龙节奏与装备战绩，给出当前最精准的决策 JSON。"
             )
 
             img_bytes: Optional[bytes] = None

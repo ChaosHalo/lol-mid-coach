@@ -209,14 +209,14 @@ def evaluate_tactical_guide(
     # ------------------------------------------------------------------
     if in_fountain:
         mid_pt = _side_pt((0.48, 0.52), ally_team)
-        if wave_clock.upcoming_objective == "小龙" and (wave_clock.seconds_to_objective or 999.0) <= 55.0:
+        if wave_clock.upcoming_objective in ("小龙", "龙魂团", "远古龙") and (wave_clock.seconds_to_objective or 999.0) <= 60.0:
             move = MoveGuidance(
                 action_type="LEAVE_BASE",
-                label="泉水出门 → 直接靠下河道抢小龙先手",
+                label=f"泉水出门 → 直接靠下河道抢{wave_clock.upcoming_objective}先手",
                 color="green",
                 waypoints=[origin, (0.60, 0.65), (0.66, 0.70)],
             )
-        elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and (wave_clock.seconds_to_objective or 999.0) <= 55.0:
+        elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋", "大龙") and (wave_clock.seconds_to_objective or 999.0) <= 60.0:
             move = MoveGuidance(
                 action_type="LEAVE_BASE",
                 label=f"泉水出门 → 直接靠上河道抢{wave_clock.upcoming_objective}",
@@ -227,40 +227,83 @@ def evaluate_tactical_guide(
             dst = (0.20, 0.22) if best_roam.lane == "TOP" else (0.78, 0.80)
             move = MoveGuidance(
                 action_type="LEAVE_BASE",
-                label=f"泉水出门 → 靠向{best_roam.lane_zh}半区打联动",
+                label=f"泉水出门 → 靠向{best_roam.lane_zh}打联动",
                 color="green",
                 waypoints=[origin, dst],
             )
         else:
             move = MoveGuidance(
                 action_type="LEAVE_BASE",
-                label="泉水出门 → 直奔中路接兵线",
+                label="泉水出门 → 接管中线/转边运营" if game_state.is_mid_late_game() else "泉水出门 → 直奔中路接兵线",
                 color="cyan",
                 waypoints=[origin, mid_pt],
             )
     elif gank.level == "CRITICAL":
-        safe_back = _side_pt((0.39, 0.61), ally_team)
-        if gank.lean_side == "TOP":
-            safe_back = (
-                (max(0.28, origin[0] - 0.08), max(0.32, origin[1] - 0.06))
-                if ally_team == "ORDER"
-                else (min(0.72, origin[0] + 0.02), max(0.28, origin[1] - 0.08))
+        if game_state.is_mid_late_game():
+            safe_back = _side_pt((0.28, 0.72), ally_team)
+            move = MoveGuidance(
+                action_type="RETREAT",
+                label=f"防抓单立刻后撤 · {gank.lean_label}",
+                color="red",
+                waypoints=[origin, safe_back],
             )
-        elif gank.lean_side == "BOT":
-            safe_back = (
-                (min(0.64, origin[0] + 0.04), min(0.68, origin[1] + 0.08))
-                if ally_team == "ORDER"
-                else (min(0.72, origin[0] + 0.08), min(0.68, origin[1] + 0.06))
+        else:
+            safe_back = _side_pt((0.39, 0.61), ally_team)
+            if gank.lean_side == "TOP":
+                safe_back = (
+                    (max(0.28, origin[0] - 0.08), max(0.32, origin[1] - 0.06))
+                    if ally_team == "ORDER"
+                    else (min(0.72, origin[0] + 0.02), max(0.28, origin[1] - 0.08))
+                )
+            elif gank.lean_side == "BOT":
+                safe_back = (
+                    (min(0.64, origin[0] + 0.04), min(0.68, origin[1] + 0.08))
+                    if ally_team == "ORDER"
+                    else (min(0.72, origin[0] + 0.08), min(0.68, origin[1] + 0.06))
+                )
+            move = MoveGuidance(
+                action_type="LEAN_TOP" if gank.lean_side == "TOP" else ("LEAN_BOT" if gank.lean_side == "BOT" else "HOLD_MID"),
+                label=f"高危立刻后撤 · {gank.lean_label}",
+                color="red",
+                waypoints=[origin, safe_back],
             )
+    elif wave.action == "DEFEND_BASE":
+        def_pt = _side_pt((0.25, 0.75), ally_team)
         move = MoveGuidance(
-            action_type="LEAN_TOP" if gank.lean_side == "TOP" else ("LEAN_BOT" if gank.lean_side == "BOT" else "HOLD_MID"),
-            label=f"高危立刻后撤 · {gank.lean_label}",
+            action_type="DEFEND_BASE",
+            label="回防高地/二塔清线 · 绝不接团",
             color="red",
-            waypoints=[origin, safe_back],
+            waypoints=[origin, def_pt],
+        )
+    elif wave.action == "SIEGE_PUSH":
+        push_pt = _side_pt((0.76, 0.24), ally_team)
+        move = MoveGuidance(
+            action_type="SIEGE_PUSH",
+            label=wave.label,
+            color="green",
+            waypoints=[origin, push_pt],
+        )
+    elif wave.action == "OBJECTIVE_BARON":
+        obj_lbl = wave_clock.upcoming_objective if wave_clock.upcoming_objective in ("大龙", "峡谷先锋", "巢虫") else "大龙"
+        move = MoveGuidance(
+            action_type="OBJECTIVE_TOP",
+            label=f"集结{obj_lbl}坑抢视野/逼团",
+            color="gold",
+            waypoints=[origin, (0.39, 0.36), (0.34, 0.30)],
+        )
+    elif wave.action == "OBJECTIVE_DRAKE":
+        obj_lbl = wave_clock.upcoming_objective if wave_clock.upcoming_objective in ("小龙", "龙魂团", "远古龙") else "小龙"
+        move = MoveGuidance(
+            action_type="OBJECTIVE_BOT",
+            label=f"集结{obj_lbl}坑抢视野/接团",
+            color="gold",
+            waypoints=[origin, (0.61, 0.64), (0.66, 0.70)],
         )
     elif gank.level == "HIGH" and wave.action in ("FREEZE_HOLD", "PLAY_SAFE"):
-        # CRITICAL FIX: Never contradict "控线防Gank" with a green roam arrow into fog!
-        if gank.lean_side == "TOP":
+        if game_state.is_mid_late_game():
+            ret_pt = _side_pt((0.32, 0.68), ally_team)
+            move = MoveGuidance("RETREAT", "边带防抓单 · 收完安全线立刻后撤", "gold", [origin, ret_pt])
+        elif gank.lean_side == "TOP":
             dst = (max(0.32, origin[0] - 0.08), max(0.32, origin[1] - 0.08))
             move = MoveGuidance("LEAN_TOP", "防抓控线 · 靠上半区站位", "gold", [origin, dst])
         elif gank.lean_side == "BOT":
@@ -272,16 +315,37 @@ def evaluate_tactical_guide(
         base_pt = _side_pt((0.32, 0.68), ally_team)
         move = MoveGuidance(
             action_type="RECALL",
-            label="推完线回塔下回城补装",
+            label="清完安全线回城补大件/真眼" if game_state.is_mid_late_game() else "推完线回塔下回城补装",
             color="gold",
             waypoints=[origin, base_pt],
+        )
+    elif wave.action == "SPLIT_TOP":
+        top_pt = (0.18, 0.16)
+        ult_pt = (0.35, 0.33) if r_ready else None
+        move = MoveGuidance(
+            action_type="SPLIT_TOP",
+            label=wave.label,
+            color="cyan",
+            waypoints=[origin, top_pt],
+            ult_launch_point=ult_pt,
+        )
+    elif wave.action == "SPLIT_BOT":
+        bot_pt = (0.84, 0.82)
+        ult_pt = (0.65, 0.67) if r_ready else None
+        move = MoveGuidance(
+            action_type="SPLIT_BOT",
+            label=wave.label,
+            color="cyan",
+            waypoints=[origin, bot_pt],
+            ult_launch_point=ult_pt,
         )
     elif best_roam is not None and best_roam.recommended:
         if best_roam.lane == "TOP":
             river_mid = (0.37, 0.35)
-            target_lane = (0.16, 0.17)
+            target_lane = (0.18, 0.18)
             ult_pt = (0.36, 0.33) if r_ready else None
-            verb = f"{mid_prof.ult_verb}上路" if (r_ready and mid_prof.ult_verb) else "游走抓上路"
+            tgt_lbl = "上半区" if game_state.is_mid_late_game() else "上路"
+            verb = f"{mid_prof.ult_verb}{tgt_lbl}" if (r_ready and mid_prof.ult_verb) else ("靠上抓单/支援" if game_state.is_mid_late_game() else "游走抓上路")
             move = MoveGuidance(
                 action_type="ROAM_TOP",
                 label=f"走上河道 → {verb}",
@@ -291,9 +355,10 @@ def evaluate_tactical_guide(
             )
         else:
             river_mid = (0.63, 0.66)
-            target_lane = (0.83, 0.85)
+            target_lane = (0.82, 0.84)
             ult_pt = (0.64, 0.67) if r_ready else None
-            verb = f"{mid_prof.ult_verb}下路" if (r_ready and mid_prof.ult_verb) else "游走抓下路"
+            tgt_lbl = "下半区" if game_state.is_mid_late_game() else "下路"
+            verb = f"{mid_prof.ult_verb}{tgt_lbl}" if (r_ready and mid_prof.ult_verb) else ("靠下抓单/支援" if game_state.is_mid_late_game() else "游走抓下路")
             move = MoveGuidance(
                 action_type="ROAM_BOT",
                 label=f"走下河道 → {verb}",
@@ -301,14 +366,14 @@ def evaluate_tactical_guide(
                 waypoints=[origin, river_mid, target_lane],
                 ult_launch_point=ult_pt,
             )
-    elif wave_clock.upcoming_objective == "小龙" and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 45.0:
+    elif wave_clock.upcoming_objective in ("小龙", "龙魂团", "远古龙") and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 55.0:
         move = MoveGuidance(
             action_type="OBJECTIVE_BOT",
-            label="推线靠下河道抢小龙先手",
+            label=f"推线靠下河道抢{wave_clock.upcoming_objective}先手",
             color="green",
             waypoints=[origin, (0.60, 0.62), (0.66, 0.70)],
         )
-    elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 45.0:
+    elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋", "大龙") and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 55.0:
         move = MoveGuidance(
             action_type="OBJECTIVE_TOP",
             label=f"推线靠上河道抢{wave_clock.upcoming_objective}先手",
@@ -346,9 +411,9 @@ def evaluate_tactical_guide(
     # Six non-trinket items full & no Control Ward in bag -> player CANNOT hold/place a Control Ward!
     full_bag_no_cward = bool(ally_mid and len(ally_mid.items) >= 6 and not has_cward)
     is_obj_contest = bool(
-        wave_clock.upcoming_objective in ("小龙", "巢虫", "峡谷先锋", "大龙")
+        wave_clock.upcoming_objective in ("小龙", "龙魂团", "远古龙", "巢虫", "峡谷先锋", "大龙")
         and wave_clock.seconds_to_objective is not None
-        and wave_clock.seconds_to_objective <= 50.0
+        and wave_clock.seconds_to_objective <= 55.0
     )
 
     if not in_fountain:
@@ -362,21 +427,21 @@ def evaluate_tactical_guide(
         ally_top_flank = _side_pt((0.40, 0.50), ally_team)   # 己方上半区防绕后
         ally_bot_flank = _side_pt((0.50, 0.60), ally_team)   # 己方下半区防绕后
 
-        # Priority 1: Objective-specific vision (Drake / Voidgrubs / Herald / Baron)
-        if wave_clock.upcoming_objective == "小龙" and is_obj_contest:
-            candidates.append(WardSpot(bot_pixel_bush[0], bot_pixel_bush[1], "下河道像素草", "CONTROL", 1, "小龙即将刷新，控下河道视野"))
-            candidates.append(WardSpot(0.69, 0.66, "龙坑入口眼", "STEALTH", 2, "提前侦测敌方野辅进龙坑"))
+        # Priority 1: Objective-specific vision (Drake / Soul / Elder / Voidgrubs / Herald / Baron)
+        if wave_clock.upcoming_objective in ("小龙", "龙魂团", "远古龙") and is_obj_contest:
+            candidates.append(WardSpot(bot_pixel_bush[0], bot_pixel_bush[1], "下河道像素草", "CONTROL", 1, f"{wave_clock.upcoming_objective}即将开打，控下河道视野"))
+            candidates.append(WardSpot(0.69, 0.66, "龙坑入口眼", "STEALTH", 2, "提前侦测敌方进龙坑动向"))
         elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋", "大龙") and is_obj_contest:
             candidates.append(WardSpot(top_pixel_bush[0], top_pixel_bush[1], "上河道像素草", "CONTROL", 1, f"{wave_clock.upcoming_objective}快刷，控上河道"))
-            candidates.append(WardSpot(0.31, 0.34, "龙坑/巢虫口眼", "STEALTH", 2, "防敌方偷资源或河道埋伏"))
-        # Priority 2: Mid/Late Game (>= 15 min) -> shift from Laning side-bushes to Deep Jungle & River Objectives!
-        elif t >= 900.0:
-            if move.action_type == "ROAM_BOT" or (battlefield and battlefield.carry_lane == "BOTTOM"):
-                candidates.append(WardSpot(0.69, 0.66, "小龙河道口深眼", "STEALTH", 1, "中后期抓下/控龙前封锁敌方下半区视野"))
-                candidates.append(WardSpot(enemy_red_cross[0], enemy_red_cross[1], "敌方野区十字眼", "STEALTH", 2, "侦测敌方转线抓单动向"))
+            candidates.append(WardSpot(0.31, 0.34, "大龙/巢虫口眼", "STEALTH", 2, "防敌方偷龙或河道埋伏"))
+        # Priority 2: Mid/Late Game (>= 14 min or >=3 towers down) -> Deep Jungle, Split-Push Flank & Baron/Drake Pit Vision!
+        elif game_state.is_mid_late_game():
+            if move.action_type in ("ROAM_BOT", "SPLIT_BOT") or (battlefield and battlefield.carry_lane == "BOTTOM"):
+                candidates.append(WardSpot(0.69, 0.66, "小龙河道口深眼", "STEALTH", 1, "中后期下路边带/控龙前封锁敌方下半区视野"))
+                candidates.append(WardSpot(enemy_red_cross[0], enemy_red_cross[1], "敌方下半野区深眼", "STEALTH", 2, "防下路边带被多人包夹"))
             else:
-                candidates.append(WardSpot(0.31, 0.34, "大龙河道口深眼", "STEALTH", 1, "中后期防大龙区埋伏与抓单"))
-                candidates.append(WardSpot(enemy_blue_ent[0], enemy_blue_ent[1], "敌方野区路口深眼", "STEALTH", 2, "掌握敌方转线与绕后位置"))
+                candidates.append(WardSpot(0.31, 0.34, "大龙河道口深眼", "STEALTH", 1, "中后期上路边带/防大龙区埋伏与抓单"))
+                candidates.append(WardSpot(enemy_blue_ent[0], enemy_blue_ent[1], "敌方上半野区深眼", "STEALTH", 2, "掌握敌方转线与大龙动向"))
         # Priority 3: High/Critical gank threat during laning
         elif gank.level in ("HIGH", "CRITICAL"):
             danger_diff = gank.danger_radius_top - gank.danger_radius_bot
@@ -677,7 +742,7 @@ class TacticalGuideStabilizer:
         urgent_move = (
             contradicting_hold
             or gank.level == "CRITICAL"
-            or raw.move.action_type in ("ROAM_TOP", "ROAM_BOT", "LEAVE_BASE")
+            or raw.move.action_type in ("ROAM_TOP", "ROAM_BOT", "LEAVE_BASE", "DEFEND_BASE", "SIEGE_PUSH", "OBJECTIVE_TOP", "OBJECTIVE_BOT", "RETREAT")
         )
         if self._cur_move is None or contradicting_hold:
             self._cur_move = raw.move

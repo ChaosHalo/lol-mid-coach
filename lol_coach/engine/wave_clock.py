@@ -42,14 +42,23 @@ def _nearest_objective(game_state: GameState) -> Tuple[Optional[str], Optional[f
 
     if game_state.next_drake_time is not None:
         dt = game_state.next_drake_time - t
-        if -12.0 <= dt <= 55.0:
-            candidates.append(("小龙", dt))
+        if -12.0 <= dt <= 65.0:
+            max_drakes = max(int(game_state.ally_dragons), int(game_state.enemy_dragons))
+            drake_label = "远古龙" if max_drakes >= 4 else ("龙魂团" if max_drakes == 3 else "小龙")
+            candidates.append((drake_label, dt))
 
-    if game_state.next_grubs_time is not None:
+    # Grubs (6:00-14:00) & Rift Herald (14:00-19:45); replaced by Baron Nashor from 20:00 onward
+    if game_state.next_grubs_time is not None and t < 1185.0:
         dt = game_state.next_grubs_time - t
         if -12.0 <= dt <= 55.0:
             label = "巢虫" if game_state.next_grubs_time < 840.0 else "峡谷先锋"
             candidates.append((label, dt))
+
+    # Baron Nashor (20:00+ / 1200s onward, +6 min respawn)
+    if game_state.next_baron_time is not None and t >= 1125.0:
+        dt = game_state.next_baron_time - t
+        if -15.0 <= dt <= 65.0:
+            candidates.append(("大龙", dt))
 
     if not candidates:
         return None, None

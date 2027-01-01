@@ -567,3 +567,146 @@ def test_live_match_forensic_fixes_fog_dist_hud_contradiction_and_self_rescue() 
         roam_bot,
     )
     assert g2.move.action_type not in ("ROAM_TOP", "ROAM_BOT")
+
+
+def test_mid_late_game_macro_baron_elder_split_push_collapse_and_defense() -> None:
+    from lol_coach.capture.live_api import LiveClientAPIClient
+    from lol_coach.engine.gank_model import evaluate_gank_risk
+    from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
+    from lol_coach.engine.tactical_guide import evaluate_tactical_guide
+    from lol_coach.engine.wave_advisor import evaluate_wave_decision
+    from lol_coach.engine.wave_clock import compute_wave_clock
+    from lol_coach.models import LaneWavePositions, MinimapSnapshot, TrackedChampion
+
+    def _mk_late_gs(
+        t: float,
+        dead_enemies: int = 0,
+        dead_allies: int = 0,
+        events=None,
+    ):
+        allies_spec = [
+            ("TopA", "Renekton", "TOP"),
+            ("JgA", "Vi", "JUNGLE"),
+            ("ChaosHalo#38341", "Pantheon", "MIDDLE"),
+            ("AdcA", "Jinx", "BOTTOM"),
+            ("SupA", "Thresh", "UTILITY"),
+        ]
+        enemies_spec = [
+            ("TopE", "Darius", "TOP"),
+            ("JgE", "LeeSin", "JUNGLE"),
+            ("MidE", "Syndra", "MIDDLE"),
+            ("AdcE", "Kaisa", "BOTTOM"),
+            ("SupE", "Nautilus", "UTILITY"),
+        ]
+        all_p = []
+        for idx, (sn, cid, role) in enumerate(allies_spec):
+            # Never kill active player (idx 2) when simulating teammates dead
+            is_d = (idx != 2) and (idx < dead_allies or (dead_allies >= 3 and idx == 3))
+            all_p.append({
+                "summonerName": sn, "championName": cid, "team": "ORDER", "position": role,
+                "level": 13, "isDead": is_d, "scores": {"kills": 5, "deaths": 2, "assists": 6, "creepScore": 160},
+                "summonerSpells": {"summonerSpellOne": {"displayName": "Flash"}, "summonerSpellTwo": {"displayName": "Ignite"}},
+            })
+        for idx, (sn, cid, role) in enumerate(enemies_spec):
+            all_p.append({
+                "summonerName": sn, "championName": cid, "team": "CHAOS", "position": role,
+                "level": 12, "isDead": idx < dead_enemies, "scores": {"kills": 2, "deaths": 5, "assists": 3, "creepScore": 140},
+                "summonerSpells": {"summonerSpellOne": {"displayName": "Flash"}},
+            })
+        payload = {
+            "activePlayer": {
+                "summonerName": "ChaosHalo#38341", "level": 13, "currentGold": 850.0,
+                "championStats": {"currentHealth": 1800.0, "maxHealth": 2000.0, "resourceValue": 500.0, "resourceMax": 600.0},
+                "abilities": {"Q": {"abilityLevel": 5}, "W": {"abilityLevel": 3}, "E": {"abilityLevel": 3}, "R": {"abilityLevel": 2}},
+            },
+            "allPlayers": all_p,
+            "events": {"Events": events or []},
+            "gameData": {"gameTime": t},
+        }
+        return LiveClientAPIClient.parse_allgamedata(payload)
+
+    # 1) 22:00 Enemy 2-down + Baron alive -> Immediate OBJECTIVE_BARON call + arrow to Baron pit!
+    gs_baron = _mk_late_gs(1320.0, dead_enemies=2)
+    assert gs_baron.is_mid_late_game() is True
+    mm_mid = MinimapSnapshot(
+        game_time=1320.0,
+        champions={
+            "Pantheon": TrackedChampion("Pantheon", "潘森", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50),
+            "Vi": TrackedChampion("Vi", "蔚", "ORDER", "JUNGLE", visible=True, x=0.45, y=0.45),
+            "Jinx": TrackedChampion("Jinx", "金克丝", "ORDER", "BOTTOM", visible=True, x=0.52, y=0.52),
+            "Syndra": TrackedChampion("Syndra", "辛德拉", "CHAOS", "MIDDLE", visible=True, x=0.72, y=0.28),
+        },
+        waves=LaneWavePositions(top=0.55, mid=0.60, bot=0.50),
+    )
+    wc_b = compute_wave_clock(gs_baron)
+    gk_b = evaluate_gank_risk(gs_baron, mm_mid)
+    rt_b, rb_b = evaluate_roam_opportunities(gs_baron, mm_mid, wc_b)
+    wv_b = evaluate_wave_decision(gs_baron, mm_mid, wc_b, gk_b, rt_b if rt_b.recommended else None)
+    gd_b = evaluate_tactical_guide(gs_baron, mm_mid, wc_b, gk_b, wv_b, rt_b if rt_b.recommended else None)
+    assert wv_b.action == "OBJECTIVE_BARON"
+    assert "大龙" in wv_b.label
+    assert gd_b.move.action_type == "OBJECTIVE_TOP"
+    assert "镀层" not in wv_b.label and "控线" not in wv_b.label
+
+    # 2) 24:00 Ally 2-down (3v5) -> DEFEND_BASE (never push/fight!)
+    gs_def = _mk_late_gs(1440.0, dead_allies=2)
+    wc_d = compute_wave_clock(gs_def)
+    gk_d = evaluate_gank_risk(gs_def, mm_mid)
+    wv_d = evaluate_wave_decision(gs_def, mm_mid, wc_d, gk_d, None)
+    gd_d = evaluate_tactical_guide(gs_def, mm_mid, wc_d, gk_d, wv_d, None)
+    assert wv_d.action == "DEFEND_BASE"
+    assert gd_d.move.action_type == "DEFEND_BASE"
+
+    # 3) 23:00 Ally holds Baron Buff + 4 dragons claimed -> SIEGE_PUSH & Elder Dragon timer!
+    evs = [
+        {"EventName": "DragonKill", "EventTime": 350.0, "KillerName": "JgA"},
+        {"EventName": "DragonKill", "EventTime": 700.0, "KillerName": "JgA"},
+        {"EventName": "DragonKill", "EventTime": 1020.0, "KillerName": "JgA"},
+        {"EventName": "DragonKill", "EventTime": 1350.0, "KillerName": "JgA"},
+        {"EventName": "BaronKill", "EventTime": 1360.0, "KillerName": "JgA"},
+    ]
+    gs_buff = _mk_late_gs(1400.0, events=evs)
+    assert gs_buff.ally_has_baron_buff() is True
+    assert gs_buff.next_drake_time == 1350.0 + 360.0  # Elder +6m!
+    wv_buff = evaluate_wave_decision(gs_buff, mm_mid, compute_wave_clock(gs_buff), gk_b, None)
+    assert wv_buff.action == "SIEGE_PUSH"
+    assert "大龙 Buff" in wv_buff.label
+
+    # 4) 21:00 Deep solo split-push: 3 enemies missing -> HIGH/CRITICAL collapse; 4 enemies visible far -> LOW!
+    gs_split = _mk_late_gs(1260.0)
+    mm_collapse = MinimapSnapshot(
+        game_time=1260.0,
+        champions={
+            "Pantheon": TrackedChampion("Pantheon", "潘森", "ORDER", "MIDDLE", visible=True, x=0.88, y=0.72),
+            "Darius": TrackedChampion("Darius", "诺手", "CHAOS", "TOP", visible=True, x=0.20, y=0.18),
+            # 4 other enemies missing in Fog!
+        },
+        waves=LaneWavePositions(top=0.5, mid=0.5, bot=0.72),
+    )
+    gk_col = evaluate_gank_risk(gs_split, mm_collapse)
+    assert gk_col.level in ("HIGH", "CRITICAL")
+    assert "抓单" in gk_col.callout or "包夹" in " ".join(gk_col.factors)
+
+    mm_safe_split = MinimapSnapshot(
+        game_time=1260.0,
+        champions={
+            "Pantheon": TrackedChampion("Pantheon", "潘森", "ORDER", "MIDDLE", visible=True, x=0.88, y=0.72),
+            "Darius": TrackedChampion("Darius", "诺手", "CHAOS", "TOP", visible=True, x=0.20, y=0.18),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=True, x=0.24, y=0.24),
+            "Syndra": TrackedChampion("Syndra", "辛德拉", "CHAOS", "MIDDLE", visible=True, x=0.30, y=0.22),
+            "Kaisa": TrackedChampion("Kaisa", "卡莎", "CHAOS", "BOTTOM", visible=True, x=0.22, y=0.28),
+        },
+        waves=LaneWavePositions(top=0.5, mid=0.5, bot=0.72),
+    )
+    gk_safe = evaluate_gank_risk(gs_split, mm_safe_split)
+    assert gk_safe.level == "LOW"
+    assert gk_safe.probability <= 20.0
+
+    # 5) 19:00 Baron upcoming + Pantheon Lv13 with R ready -> Cross-map 1-3-1 SPLIT_BOT!
+    gs_131 = _mk_late_gs(1140.0)
+    gs_131.next_drake_time = 1350.0  # Drake far away, Baron at 1200s soon!
+    gs_131.next_baron_time = 1280.0
+    wc_131 = compute_wave_clock(gs_131)
+    wv_131 = evaluate_wave_decision(gs_131, mm_safe_split, wc_131, gk_safe, None)
+    assert wv_131.action == "SPLIT_BOT"
+    assert "边带" in wv_131.label

@@ -141,6 +141,9 @@ class GameState:
     connected: bool = False
     next_drake_time: Optional[float] = 300.0
     next_grubs_time: Optional[float] = 360.0
+    next_baron_time: Optional[float] = 1200.0
+    ally_baron_buff_until: float = 0.0
+    enemy_baron_buff_until: float = 0.0
     ally_towers: int = 0
     enemy_towers: int = 0
     ally_inhibs: int = 0
@@ -194,6 +197,16 @@ class GameState:
         if self.source == "live" or sum(int(v or 0) for v in ab_lvs.values()) >= 2:
             return int(ab_lvs.get("R", 0) or 0) > 0
         return True
+
+    def is_mid_late_game(self) -> bool:
+        """True once turret plates fall (>=14:00) or >=3 outer towers are down (laning phase ended)."""
+        return self.game_time >= 840.0 or (self.ally_towers + self.enemy_towers) >= 3
+
+    def ally_has_baron_buff(self) -> bool:
+        return self.ally_baron_buff_until > self.game_time
+
+    def enemy_has_baron_buff(self) -> bool:
+        return self.enemy_baron_buff_until > self.game_time
 
 
 @dataclass

@@ -235,7 +235,11 @@ class CoachCoordinator:
                 )
             )
         )
-        suppress_gank_bias = in_fountain_now or (ejg_spotted_far_now and gank.primary_threat is None)
+        suppress_gank_bias = (
+            in_fountain_now
+            or game_state.is_mid_late_game()
+            or (ejg_spotted_far_now and gank.primary_threat is None)
+        )
         bf_gank_bias = (
             battlefield.gank_sensitivity_offset
             if (game_state.game_time >= 115.0 and ejg_alive and not suppress_gank_bias)

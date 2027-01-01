@@ -17,6 +17,258 @@ from lol_coach.models import (
 )
 
 
+def _evaluate_mid_late_macro(
+    game_state: GameState,
+    minimap: MinimapSnapshot,
+    wave_clock: WaveClockState,
+    gank: GankAssessment,
+    best_roam: Optional[RoamOpportunity],
+    hud: Optional[HUDSnapshot] = None,
+    battlefield: Optional[BattlefieldState] = None,
+) -> WaveDecision:
+    """Dedicated Mid/Late-Game (>=14:00 or >=3 towers down) macro decision engine.
+
+    Replaces laning-phase '控线/吃镀层' with true macro calls:
+    Numbers-advantage Baron/Push, Man-down Base Defense, Baron Buff Siege,
+    Major Objective Staging (Baron/Elder/Soul/Drake), and 1-3-1 Side-Lane Split Assignment.
+    """
+    t = game_state.game_time
+    vitals = game_state.active_vitals
+    ally_mid = game_state.active_player()
+    ally_prof = get_champion_profile(ally_mid.champ_id, "MIDDLE") if ally_mid else get_champion_profile("Pantheon", "MIDDLE")
+    w_num = wave_clock.wave_number
+    is_cannon = wave_clock.is_cannon_wave
+    reasons: List[str] = []
+
+    ally_alive = sum(1 for p in game_state.allies() if not p.is_dead)
+    enemy_alive = sum(1 for p in game_state.enemies() if not p.is_dead)
+    enemy_dead = max(0, len(game_state.enemies()) - enemy_alive)
+    ally_dead = max(0, len(game_state.allies()) - ally_alive)
+    alive_diff = ally_alive - enemy_alive
+
+    # 1) Critical collapse danger -> escape immediately!
+    if gank.level == "CRITICAL":
+        reasons.extend((gank.factors or [])[:2] or ["敌方多人消失防抓单，立刻撤回己方视野区"])
+        return WaveDecision(
+            action="PLAY_SAFE",
+            label="防多包一 · 立刻后撤脱战",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=gank.callout or "敌方多人消失防抓单，立刻后撤靠队友！",
+        )
+
+    # 2) Numbers Advantage Power Play (enemy down >= 2 and we outnumber by >= 2)!
+    if enemy_dead >= 2 and alive_diff >= 2 and ally_alive >= 3:
+        baron_up = bool(t >= 1195.0 and (game_state.next_baron_time is None or game_state.next_baron_time <= t + 12.0))
+        drake_up = bool(game_state.next_drake_time is not None and game_state.next_drake_time <= t + 15.0)
+        if enemy_dead >= 3 and t >= 1080.0 and (minimap.waves.mid >= 0.55 or game_state.enemy_towers >= 5 or game_state.ally_towers >= 5):
+            return WaveDecision(
+                action="SIEGE_PUSH",
+                label="敌方重创 · 抱团直推高地/一波",
+                urgency="HIGH",
+                wave_number=w_num,
+                is_cannon_wave=is_cannon,
+                reasons=[f"敌方阵亡{enemy_dead}人（我方{ally_alive}v{enemy_alive}），趁复活读秒直接推高地或水晶"],
+                callout=f"敌方阵亡{enemy_dead}人！全员抱团推兵线直捣高地！",
+            )
+        if baron_up:
+            return WaveDecision(
+                action="OBJECTIVE_BARON",
+                label="敌方减员 · 直接逼/打大龙",
+                urgency="HIGH",
+                wave_number=w_num,
+                is_cannon_wave=is_cannon,
+                reasons=[f"我方{ally_alive}v{enemy_alive}人数大优且大龙在坑，立刻转大龙或逼敌方残员送头"],
+                callout=f"敌方阵亡{enemy_dead}人，立刻集结大龙坑直接打大龙！",
+            )
+        if drake_up:
+            max_d = max(game_state.ally_dragons, game_state.enemy_dragons)
+            d_lbl = "远古龙" if max_d >= 4 else ("龙魂" if max_d == 3 else "小龙")
+            return WaveDecision(
+                action="OBJECTIVE_DRAKE",
+                label=f"敌方减员 · 顺势拿{d_lbl}/推塔",
+                urgency="HIGH",
+                wave_number=w_num,
+                is_cannon_wave=is_cannon,
+                reasons=[f"我方{ally_alive}v{enemy_alive}人数大优，顺势拿下{d_lbl}并推进中塔"],
+                callout=f"敌方减员，顺势拿下{d_lbl}扩大胜势！",
+            )
+        return WaveDecision(
+            action="SIEGE_PUSH",
+            label="多打少优势 · 趁机推塔/掠夺野区",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=[f"敌方阵亡{enemy_dead}人（{ally_alive}v{enemy_alive}），立刻带线破外塔/二塔并做深眼"],
+            callout=f"多打少优势({ally_alive}v{enemy_alive})，立刻抱团推塔并掠夺敌方野区资源！",
+        )
+
+    # 3) Numbers Disadvantage Survival (ally down >= 2 and outnumbered by >= 2)
+    if ally_dead >= 2 and alive_diff <= -2:
+        return WaveDecision(
+            action="DEFEND_BASE",
+            label="我方减员 · 守塔清线绝不接团",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=[f"我方阵亡{ally_dead}人（{ally_alive}v{enemy_alive}），严禁脸探野区或接人数劣势团", "回防塔下远程清线拖队友复活"],
+            callout=f"我方减员({ally_alive}v{enemy_alive})，立刻守塔安全清线拖复活，绝不接团！",
+        )
+
+    # 4) Baron Buff Power Play (Ally vs Enemy)
+    if game_state.enemy_has_baron_buff():
+        return WaveDecision(
+            action="DEFEND_BASE",
+            label="敌方大龙推进 · 守塔优先清炮车",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=["敌方持有大龙 Buff，守高地优先集火清掉强化炮车，防被强开越塔"],
+            callout="敌方大龙推进中，守塔优先清炮车，别在野区被抓单！",
+        )
+    if game_state.ally_has_baron_buff():
+        return WaveDecision(
+            action="SIEGE_PUSH",
+            label="大龙 Buff 推进 · 带兵破二塔/高地",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=["我方持有大龙 Buff，跟着强化兵线同步推进分路或抱团拆塔，不要盲目刷野浪费 Buff"],
+            callout="我方大龙 Buff 在身，立刻带强化兵线推进拆塔破高地！",
+        )
+
+    # 5) Major Objective Contest Window (Baron / Elder / Soul / Drake / Herald within 55s)
+    obj = wave_clock.upcoming_objective
+    obj_sec = wave_clock.seconds_to_objective
+    if obj in ("大龙", "远古龙", "龙魂团", "小龙", "峡谷先锋") and obj_sec is not None and -15.0 <= obj_sec <= 55.0:
+        sec_i = max(0, int(obj_sec))
+        act = "OBJECTIVE_BARON" if obj in ("大龙", "峡谷先锋") else "OBJECTIVE_DRAKE"
+        return WaveDecision(
+            action=act,
+            label=f"抢中线抱团 · 提前落位{obj}",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=[
+                f"{obj}还有约{sec_i}秒刷新/可开打，先清中路兵线抢先手进河道布控视野",
+                "全员提前 30 秒落位龙坑草丛，别在远端单带脱节",
+            ],
+            callout=f"{obj}还有{sec_i}秒，立刻清完中线向龙坑抱团抢先手！",
+        )
+
+    # 6) Pre-Objective Reset / High Unspent Gold (turn 1650+ gold into items BEFORE next fight!)
+    low_hp = vitals.hp_ratio < 0.45
+    high_gold = vitals.current_gold >= 1650.0
+    if low_hp or high_gold:
+        if low_hp:
+            reasons.append(f"当前血量偏低（{int(vitals.hp_ratio*100)}%），残血滞留极易送节奏")
+        if high_gold:
+            reasons.append(f"身上积攒{int(vitals.current_gold)}金币未转化成装，打团前必须回城补装备和真眼")
+        return WaveDecision(
+            action="CRASH_RECALL",
+            label="推完安全线回城补大件/真眼",
+            urgency="HIGH" if low_hp else "MEDIUM",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=reasons,
+            callout=f"身上有{int(vitals.current_gold)}块，清完这波安全线立刻回城补装和真眼",
+        )
+
+    # 7) High-value Mid/Late Pick-Off or Teamfight Reinforcement Window
+    if best_roam is not None and best_roam.recommended and gank.probability < 65.0:
+        return WaveDecision(
+            action="CRASH_ROAM",
+            label=f"靠向{best_roam.lane_zh}抓单/支援团战",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=list(best_roam.reasons[:3]),
+            callout=best_roam.callout or f"立刻靠向{best_roam.lane_zh}支援打多打少！",
+        )
+
+    # 8) Elevated Collapse Risk while Split-Pushing -> Back off safely & group!
+    if gank.level == "HIGH":
+        return WaveDecision(
+            action="PLAY_SAFE",
+            label="边带防抓单 · 收完安全线立刻靠团",
+            urgency="HIGH",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=(gank.factors or [])[:2] + ["中后期别在无视野深线强推，收完线立刻回撤靠队友"],
+            callout=gank.callout or "敌方多人消失防抓单，收完线立刻后撤靠队友！",
+        )
+
+    # 9) Pro 1-3-1 Side-Lane Split-Push Assignment vs Mid Group-Up!
+    #    Decide optimal side lane based on next major objective + TP / semi-global R mobility.
+    r_state = hud.abilities.get("R") if hud is not None else None
+    has_global_join = bool(
+        (ally_mid and ally_mid.has_teleport)
+        or (
+            ally_mid
+            and game_state.is_ult_learned()
+            and ally_prof.semi_global_ult
+            and not (r_state is not None and r_state.status in ("UNLEARNED", "ON_COOLDOWN"))
+        )
+    )
+    baron_soon = bool(
+        t >= 1080.0
+        and (game_state.next_baron_time is not None)
+        and (game_state.next_drake_time is None or game_state.next_baron_time <= game_state.next_drake_time + 45.0)
+    )
+    # Cross-map split if we have TP / semi-global R (Pantheon/Kled/Galio); same-side lane if walking only!
+    if baron_soon:
+        split_lane = "BOT" if has_global_join else "TOP"
+        split_reason = (
+            "大龙节奏下带下路线牵制，随时靠大招/TP 支援大龙团"
+            if has_global_join
+            else "大龙节奏下带上线保持同半区距离，随时步行进大龙坑"
+        )
+    else:
+        split_lane = "TOP" if has_global_join else "BOT"
+        split_reason = (
+            "小龙节奏下带上路线牵制，随时靠大招/TP 支援小龙团"
+            if has_global_join
+            else "小龙节奏下带下线保持同半区距离，随时进小龙河道"
+        )
+
+    # Override to urgent side-lane wave catch if a side wave is crashing into our tier-2 (< 0.36)!
+    if minimap.waves.top <= 0.36 and minimap.waves.top <= minimap.waves.bot - 0.08:
+        split_lane = "TOP"
+        split_reason = "上路兵线已回推至我方半区，去收线补发育并把线带过河"
+    elif minimap.waves.bot <= 0.36 and minimap.waves.bot < minimap.waves.top - 0.08:
+        split_lane = "BOT"
+        split_reason = "下路兵线已回推至我方半区，去收线补发育并把线带过河"
+
+    split_zh = "上路" if split_lane == "TOP" else "下路"
+    split_act = "SPLIT_TOP" if split_lane == "TOP" else "SPLIT_BOT"
+    verb = ally_prof.ult_verb or "支援"
+    if battlefield is not None and battlefield.regime == "DEFEND_COMEBACK":
+        return WaveDecision(
+            action=split_act,
+            label=f"逆风收{split_zh}安全线 · 补发育防抓单",
+            urgency="MEDIUM",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=[split_reason, "逆风局中后期不要无脑中路互耗，收完安全边线补关键成装"],
+            callout=f"逆风去{split_zh}把安全兵线收完带过河，别过深防抓单",
+        )
+
+    return WaveDecision(
+        action=split_act,
+        label=f"{split_zh}边带牵制 → 随时{verb}靠团",
+        urgency="MEDIUM",
+        wave_number=w_num,
+        is_cannon_wave=is_cannon,
+        reasons=[
+            split_reason,
+            f"把{split_zh}兵线带过河道后立刻进野区做深眼或靠向中路找多打少",
+        ],
+        callout=f"中后期别全挤中路，去{split_zh}把线带过河再靠团找{verb}机会",
+    )
+
+
 def evaluate_wave_decision(
     game_state: GameState,
     minimap: MinimapSnapshot,
@@ -26,7 +278,7 @@ def evaluate_wave_decision(
     hud: Optional[HUDSnapshot] = None,
     battlefield: Optional[BattlefieldState] = None,
 ) -> WaveDecision:
-    """Decide per-wave Mid-lane wave management: HARD_PUSH / SLOW_PUSH / FREEZE_HOLD / CRASH_RECALL / CRASH_ROAM / PLAY_SAFE."""
+    """Decide per-wave Mid-lane wave management (laning) OR full Mid/Late-game macro action."""
     t = game_state.game_time
     vitals = game_state.active_vitals
     ally_mid = game_state.active_player()
@@ -58,35 +310,47 @@ def evaluate_wave_decision(
         fx, fy = (0.06, 0.94) if game_state.ally_team == "ORDER" else (0.94, 0.06)
         in_fountain = math.hypot(mid_tr.x - fx, mid_tr.y - fy) <= 0.14
     if (ally_mid and ally_mid.is_dead) or in_fountain:
-        if wave_clock.upcoming_objective and (wave_clock.seconds_to_objective or 999.0) <= 55.0:
+        if wave_clock.upcoming_objective and (wave_clock.seconds_to_objective or 999.0) <= 60.0:
             obj = wave_clock.upcoming_objective
             return WaveDecision(
-                action="HARD_PUSH",
-                label=f"出门直奔{obj}抢线",
+                action="OBJECTIVE_BARON" if obj in ("大龙", "峡谷先锋", "巢虫") else "OBJECTIVE_DRAKE",
+                label=f"出门直奔{obj}抢先手",
                 urgency="MEDIUM",
                 wave_number=w_num,
                 is_cannon_wave=is_cannon,
                 reasons=[f"补给完毕立刻出门，{obj}即将刷新需要提前落位"],
-                callout=f"出门直接往{obj}半区靠拢抢线",
+                callout=f"出门直接往{obj}半区靠拢落位",
             )
         if best_roam is not None and best_roam.recommended:
             return WaveDecision(
                 action="CRASH_ROAM",
-                label=f"出门联动抓{best_roam.lane_zh}",
+                label=f"出门联动{best_roam.lane_zh}",
                 urgency="MEDIUM",
                 wave_number=w_num,
                 is_cannon_wave=is_cannon,
-                reasons=[f"刚补给满状态，出门优先向{best_roam.lane_zh}半区靠拢"],
+                reasons=[f"刚补给满状态，出门优先向{best_roam.lane_zh}靠拢"],
                 callout=f"满状态出门，优先靠向{best_roam.lane_zh}打联动",
             )
         return WaveDecision(
             action="HARD_PUSH",
-            label="泉水补给 · 出门接中线",
+            label="泉水补给 · 出门控线权/转边" if game_state.is_mid_late_game() else "泉水补给 · 出门接中线",
             urgency="LOW",
             wave_number=w_num,
             is_cannon_wave=is_cannon,
-            reasons=["当前在泉水或复活中，买完装备直接出门接中路线权"],
-            callout="买好装备直接出门接中路兵线",
+            reasons=["当前在泉水或复活中，买完装备（顺带补真眼）直接出门抢节奏"],
+            callout="买好装备直接出门接兵线节奏",
+        )
+
+    # 0c) Mid/Late Game (>=14:00 or >=3 towers down): switch cleanly to full Mid/Late Macro Engine!
+    if game_state.is_mid_late_game():
+        return _evaluate_mid_late_macro(
+            game_state=game_state,
+            minimap=minimap,
+            wave_clock=wave_clock,
+            gank=gank,
+            best_roam=best_roam,
+            hud=hud,
+            battlefield=battlefield,
         )
 
     # 1) Critical Gank Danger -> Do not overextend to push!

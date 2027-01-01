@@ -196,6 +196,196 @@ def build_gank_callout(
     return "当前相对安全，可按节奏处理兵线或游走"
 
 
+def _evaluate_mid_late_collapse_risk(
+    game_state: GameState,
+    minimap: MinimapSnapshot,
+    hud: Optional[HUDSnapshot] = None,
+) -> GankAssessment:
+    """Mid/Late-game (>=14:00 or >=3 towers down) collapse & pick-off risk around player's ACTUAL map position."""
+    t = game_state.game_time
+    ally_team = game_state.ally_team
+    ally_mid = game_state.active_player()
+    ally_mid_track = minimap.champions.get(ally_mid.champ_id) if ally_mid else None
+
+    # Player's actual map position (works in Top, Mid, Bot, River, or Jungle — never hardcoded to Mid center!)
+    if ally_mid_track and ally_mid_track.visible and ally_mid_track.x is not None and ally_mid_track.y is not None:
+        mx, my = ally_mid_track.x, ally_mid_track.y
+    elif ally_mid_track and ally_mid_track.last_seen_x is not None and ally_mid_track.last_seen_y is not None:
+        mx, my = ally_mid_track.last_seen_x, ally_mid_track.last_seen_y
+    else:
+        mx, my = (0.50, 0.50)
+
+    # How deep into enemy territory are we? (0.0 = own fountain, 0.5 = river diagonal, 1.0 = enemy base)
+    order_depth = max(0.0, min(1.0, ((mx - 0.08) + (0.92 - my)) / 1.68))
+    depth = order_depth if ally_team == "ORDER" else (1.0 - order_depth)
+
+    # Count nearby teammates vs isolated solo split-pushing
+    nearby_allies = 0
+    ally_xs, ally_ys = [], []
+    for ap in game_state.allies():
+        if ap.is_dead or (ally_mid and ap.champ_id == ally_mid.champ_id):
+            continue
+        tr = minimap.champions.get(ap.champ_id)
+        if tr and tr.visible and tr.x is not None and tr.y is not None:
+            ally_xs.append(tr.x)
+            ally_ys.append(tr.y)
+            if math.hypot(tr.x - mx, tr.y - my) <= 0.28:
+                nearby_allies += 1
+
+    alive_enemies = [e for e in game_state.enemies() if not e.is_dead]
+    visible_far = 0
+    visible_close: List[PlayerInfo] = []
+    missing_enemies: List[PlayerInfo] = []
+    threat_top = 0.0
+    threat_bot = 0.0
+
+    for ep in alive_enemies:
+        tr = minimap.champions.get(ep.champ_id)
+        if tr and tr.visible and tr.x is not None and tr.y is not None:
+            d = math.hypot(tr.x - mx, tr.y - my)
+            if d < 0.26:
+                visible_close.append(ep)
+                if (tr.x + tr.y) < 1.0:
+                    threat_top += 0.45
+                else:
+                    threat_bot += 0.45
+            elif d >= 0.36:
+                visible_far += 1
+        else:
+            miss_s = tr.missing_seconds(t) if tr else 18.0
+            # Brief <4s flicker when last seen very far away is treated as visible_far (no false panic)
+            if tr and tr.last_seen_x is not None and tr.last_seen_y is not None and miss_s <= 4.5:
+                if math.hypot(tr.last_seen_x - mx, tr.last_seen_y - my) >= 0.38:
+                    visible_far += 1
+                    continue
+            missing_enemies.append(ep)
+            if tr and tr.last_seen_x is not None and tr.last_seen_y is not None:
+                if (tr.last_seen_x + tr.last_seen_y) < 1.0:
+                    threat_top += 0.25
+                else:
+                    threat_bot += 0.25
+
+    n_alive_e = len(alive_enemies)
+    n_miss = len(missing_enemies)
+    n_close = len(visible_close)
+    factors: List[str] = []
+
+    if n_alive_e == 0:
+        return GankAssessment(
+            probability=2.0,
+            level="LOW",
+            lean_side="CENTER",
+            lean_label="敌方团灭 · 放心推进",
+            primary_threat=None,
+            factors=["敌方全员阵亡，零抓单风险，立刻推塔/拿大龙"],
+            callout="敌方团灭，立刻抱团推塔或拿大龙！",
+        )
+
+    # Core mid/late collapse probability model (isolated overextension + missing count vs visible far)
+    if n_close >= 2 and nearby_allies == 0:
+        prob = 88.0 + min(8.0, (n_close - 2) * 4.0)
+        names = "、".join(e.zh_name for e in visible_close[:2])
+        factors.append(f"敌方{n_close}人({names})已贴近包夹，身边无队友支援")
+    elif n_close >= 3 and nearby_allies <= 1:
+        prob = 82.0
+        factors.append(f"敌方{n_close}人集结靠近，我方局部少打多")
+    elif visible_far >= max(3, n_alive_e - 1) and n_close == 0:
+        prob = 12.0 if depth < 0.72 else 18.0
+        factors.append(f"敌方{visible_far}/{n_alive_e}人已在远端露头，当前单带/推塔极度安全")
+    else:
+        base = 12.0
+        if depth >= 0.65:
+            base += 24.0
+            factors.append("当前深入敌方半区/二塔线，单带防多人包夹")
+        elif depth >= 0.50:
+            base += 12.0
+        else:
+            base -= 4.0
+
+        # Missing enemies in fog are the #1 mid/late pick-off danger when solo
+        if n_miss >= 3 and depth >= 0.48:
+            base += 34.0
+            factors.append(f"敌方{n_miss}人消失在战争迷雾中，随时可能多包一抓单")
+        elif n_miss == 2 and depth >= 0.52:
+            base += 22.0
+            factors.append("敌方2人动向不明，单带推过河道后别贪塔")
+        elif n_miss == 1 and depth >= 0.65:
+            base += 10.0
+
+        if n_close == 1 and nearby_allies == 0 and n_miss >= 1:
+            base += 16.0
+            factors.append(f"敌方{visible_close[0].zh_name}已贴身留人，且另有{n_miss}人在迷雾中")
+
+        # Team grouping protection: grouped with >=2 allies means teamfight, NOT solo pick-off
+        if nearby_allies >= 2:
+            base *= 0.45
+            factors.append(f"身边有{nearby_allies}名队友抱团保护，不易被单抓")
+        elif nearby_allies == 1:
+            base *= 0.78
+
+        # Own Flash / HP modifiers
+        flash_ok = hud.own_flash_ready if hud is not None else (ally_mid.has_flash if ally_mid else True)
+        if not flash_ok and depth >= 0.52 and n_miss >= 2:
+            base += 10.0
+            factors.append("闪现冷却中，深入单带容错极低")
+        if game_state.active_vitals.hp_ratio < 0.45 and (n_miss >= 2 or n_close >= 1):
+            base += 10.0
+            factors.append(f"当前血量仅{int(game_state.active_vitals.hp_ratio*100)}%，防被绕后收割")
+        prob = base
+
+    ap_cfg = get_adaptive_params()
+    prob_pct = round(max(2.0, min(96.0, prob)), 1)
+    if prob_pct >= float(ap_cfg.gank_critical_threshold):
+        level = "CRITICAL"
+    elif prob_pct >= float(ap_cfg.gank_high_threshold):
+        level = "HIGH"
+    elif prob_pct >= 34.0:
+        level = "MEDIUM"
+    else:
+        level = "LOW"
+
+    # Safe retreat direction: lean toward teammates cluster or own base!
+    if ally_xs:
+        ax_m = sum(ally_xs) / len(ally_xs)
+        ay_m = sum(ally_ys) / len(ally_ys)
+        lean_side = "TOP" if (ax_m + ay_m) < 0.96 else ("BOT" if (ax_m + ay_m) > 1.04 else "CENTER")
+        lean_label = "靠向队友/上半区撤退" if lean_side == "TOP" else ("靠向队友/下半区撤退" if lean_side == "BOT" else "撤回己方视野区/靠团")
+    else:
+        lean_side = "CENTER"
+        lean_label = "撤回己方安全视野区"
+
+    primary_threat: Optional[str] = None
+    if n_close >= 1:
+        primary_threat = f"敌方{n_close}人逼近({visible_close[0].zh_name})"
+    elif n_miss >= 2 and prob_pct >= 42.0:
+        primary_threat = f"敌方{n_miss}人迷雾包夹风险"
+
+    if level == "CRITICAL":
+        callout = f"防抓单立刻后撤！{primary_threat or '敌方多人消失'}，别贪线立刻{lean_label}"
+    elif level == "HIGH":
+        callout = f"单带防抓单警戒！敌方{n_miss}人动向不明，收完安全线立刻{lean_label}"
+    elif level == "MEDIUM":
+        callout = "中后期保持视野深度，带线过河后留意敌方消失人数"
+    else:
+        callout = (
+            f"敌方{visible_far}人在远端露头，当前单带/推塔非常安全！"
+            if visible_far >= 3
+            else "当前周围安全，可按中后期节奏推进或靠团"
+        )
+
+    return GankAssessment(
+        probability=prob_pct,
+        level=level,
+        lean_side=lean_side,
+        lean_label=lean_label,
+        primary_threat=primary_threat,
+        danger_radius_top=round(min(1.0, threat_top), 2),
+        danger_radius_bot=round(min(1.0, threat_bot), 2),
+        factors=factors[:5],
+        callout=callout,
+    )
+
+
 def evaluate_gank_risk(
     game_state: GameState,
     minimap: MinimapSnapshot,
@@ -203,7 +393,7 @@ def evaluate_gank_risk(
     wave_clock: Optional[WaveClockState] = None,
     hp_drop_5s: float = 0.0,
 ) -> GankAssessment:
-    """Compute real-time Mid-lane gank probability (0..100%) and optimal lean side (TOP/BOT/CENTER)."""
+    """Compute real-time Mid-lane gank risk (laning) OR side-lane collapse/pick-off risk (mid/late game)."""
     t = game_state.game_time
     ally_team = game_state.ally_team
     enemy_team = "CHAOS" if ally_team == "ORDER" else "ORDER"
@@ -228,6 +418,10 @@ def evaluate_gank_risk(
             factors=[f"{st_txt}，无被抓风险"],
             callout=f"{st_txt}，买完装备直接按节奏出门",
         )
+
+    # Mid/Late game (>=14:00 or >=3 towers down): switch from 1v1 laning gank model to multi-enemy collapse model!
+    if game_state.is_mid_late_game():
+        return _evaluate_mid_late_collapse_risk(game_state, minimap, hud=hud)
     ally_jg_track = minimap.champions.get(ally_jg.champ_id) if ally_jg else None
     enemy_jg_track = minimap.champions.get(enemy_jg.champ_id) if enemy_jg else None
     enemy_sup_track = minimap.champions.get(enemy_sup.champ_id) if enemy_sup else None
