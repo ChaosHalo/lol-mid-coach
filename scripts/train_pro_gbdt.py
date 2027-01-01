@@ -16,6 +16,10 @@ import requests
 from sklearn.metrics import brier_score_loss, roc_auc_score
 
 ROOT = Path(__file__).resolve().parents[1]
+import sys
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from lol_coach.data.champions import get_champion_profile
 
 _NON_LEGENDARY_IDS = {
     1001, 1011, 1026, 1027, 1028, 1029, 1031, 1033, 1036, 1037, 1038, 1042, 1043,
@@ -250,6 +254,15 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
             # 2) Gank Risk (20 spatio-temporal features) & 3) Roam (21 features)
             # --------------------------------------------------------------
             max_t = min(T - 30, 1080)
+            # Precompute Champion Kit Archetype profiles for all 10 participants once per game
+            role_by_slot = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY", "TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
+            profs = [
+                get_champion_profile(
+                    str(parts[i].get("champion") or parts[i].get("champion_name") or ""),
+                    role_hint=role_by_slot[i],
+                )
+                for i in range(10)
+            ]
             for is_blue in (True, False):
                 mid_i = 2 if is_blue else 7
                 ajg_i = 1 if is_blue else 6
@@ -344,6 +357,10 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                         hp_drop_5s,
                         ejg_ult_window,
                         obj_pressure_soon,
+                        float(profs[mid_i].mobility),
+                        float(profs[ejg_i].gank_threat),
+                        float(profs[esup_i].roam_affinity),
+                        float(profs[emid_i].cc_setup),
                     ])
                     y_gank.append(gank_hit)
                     g_gank.append(g_idx)
@@ -437,6 +454,9 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                         fut_t = min(T - 1, t + 35)
                         roam_kill = 1 if any(float(xk[fut_t, ei, 1] - xk[t, ei, 1]) >= 1.0 for ei in alive_es) else 0
 
+                        ally_lane_cc = max(profs[ai].cc_setup for ai in a_lane_ids)
+                        enemy_lane_mob = sum(profs[ei].mobility for ei in alive_es) / len(alive_es)
+
                         X_roam.append([
                             t / 60.0,
                             mid_lv,
@@ -459,6 +479,10 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                             numbers_adv,
                             lane_power_diff,
                             team_kill_diff,
+                            float(profs[mid_i].roam_affinity),
+                            1.0 if profs[mid_i].semi_global_ult else 0.0,
+                            float(ally_lane_cc),
+                            float(enemy_lane_mob),
                         ])
                         y_roam.append(roam_kill)
                         g_roam.append(g_idx)
@@ -491,7 +515,7 @@ def _export_xgb_tree(node_dict: Dict[str, Any], feat_map: Dict[str, int]) -> Dic
             return idx
         split_name = str(nd["split"])
         f_idx = feat_map[split_name] if split_name in feat_map else int(split_name.lstrip("f"))
-        thresh = round(float(nd["split_condition"]), 6)
+        thresh = float(nd["split_condition"])
         f_arr.append(f_idx)
         t_arr.append(thresh)
         l_arr.append(-1)
@@ -508,18 +532,104 @@ def _export_xgb_tree(node_dict: Dict[str, Any], feat_map: Dict[str, int]) -> Dic
     return {"f": f_arr, "t": t_arr, "l": l_arr, "r": r_arr, "v": v_arr}
 
 
-def _eval_exported_trees(spec: Dict[str, Any], X: np.ndarray) -> np.ndarray:
-    init = float(spec["init_score"])
-    out = np.full(len(X), init, dtype=np.float64)
-    for tr in spec["trees"]:
+def _export_lgb_tree(node_dict: Dict[str, Any]) -> Dict[str, List[Any]]:
+    """Flatten a LightGBM dump_model() tree into our zero-dep array format using exact `<=` splits."""
+    f_arr: List[int] = []
+    t_arr: List[float] = []
+    l_arr: List[int] = []
+    r_arr: List[int] = []
+    v_arr: List[float] = []
+
+    def walk(nd: Dict[str, Any]) -> int:
+        idx = len(f_arr)
+        if "leaf_value" in nd:
+            f_arr.append(-2)
+            t_arr.append(-2.0)
+            l_arr.append(-1)
+            r_arr.append(-1)
+            v_arr.append(round(float(nd["leaf_value"]), 6))
+            return idx
+        f_arr.append(int(nd["split_feature"]))
+        t_arr.append(float(nd["threshold"]))
+        l_arr.append(-1)
+        r_arr.append(-1)
+        v_arr.append(0.0)
+        l_arr[idx] = walk(nd["left_child"])
+        r_arr[idx] = walk(nd["right_child"])
+        return idx
+
+    walk(node_dict)
+    return {"f": f_arr, "t": t_arr, "l": l_arr, "r": r_arr, "v": v_arr}
+
+
+def _eval_exported_trees(
+    trees: List[Dict[str, List[Any]]],
+    init_score: float,
+    strict_lt: bool,
+    X: np.ndarray,
+) -> np.ndarray:
+    out = np.full(len(X), float(init_score), dtype=np.float64)
+    for tr in trees:
         f_a, t_a, l_a, r_a, v_a = tr["f"], tr["t"], tr["l"], tr["r"], tr["v"]
-        for i in range(len(X)):
-            node = 0
-            row = X[i]
-            while f_a[node] >= 0:
-                node = l_a[node] if row[f_a[node]] < t_a[node] else r_a[node]
-            out[i] += v_a[node]
+        if strict_lt:
+            for i in range(len(X)):
+                node = 0
+                row = X[i]
+                while f_a[node] >= 0:
+                    node = l_a[node] if row[f_a[node]] < t_a[node] else r_a[node]
+                out[i] += v_a[node]
+        else:
+            for i in range(len(X)):
+                node = 0
+                row = X[i]
+                while f_a[node] >= 0:
+                    node = l_a[node] if row[f_a[node]] <= t_a[node] else r_a[node]
+                out[i] += v_a[node]
     return 1.0 / (1.0 + np.exp(-np.clip(out, -20.0, 20.0)))
+
+
+def _fit_lgb_sibling(
+    X_tr: np.ndarray,
+    y_tr: np.ndarray,
+    X_va: np.ndarray,
+    y_va: np.ndarray,
+    name: str,
+    n_est: int,
+    max_depth: int,
+    monotone_constraints: Tuple[int, ...] = (),
+    learning_rate: float = 0.04,
+) -> Tuple[List[Dict[str, List[Any]]], float, np.ndarray, float]:
+    import lightgbm as lgb
+
+    num_leaves = min(31, max(7, (2 ** max_depth) - 2))
+    extra_kw: Dict[str, Any] = {}
+    if monotone_constraints:
+        extra_kw["monotone_constraints"] = list(monotone_constraints)
+    clf = lgb.LGBMClassifier(
+        n_estimators=n_est,
+        max_depth=max_depth,
+        num_leaves=num_leaves,
+        learning_rate=learning_rate,
+        subsample=0.8,
+        subsample_freq=1,
+        colsample_bytree=0.80,
+        min_child_samples=80,
+        reg_lambda=12.0,
+        n_jobs=-1,
+        random_state=1337,
+        verbose=-1,
+        **extra_kw,
+    )
+    clf.fit(X_tr, y_tr)
+    va_prob = clf.predict_proba(X_va)[:, 1]
+    dump = clf.booster_.dump_model()
+    lgb_trees = [_export_lgb_tree(t["tree_structure"]) for t in dump["tree_info"]]
+    # LightGBM's tree 0 leaves already absorb init_score in dump_model!
+    lgb_init = 0.0
+    exported_p = _eval_exported_trees(lgb_trees, lgb_init, False, X_va[:500])
+    max_diff = float(np.max(np.abs(exported_p - va_prob[:500])))
+    assert max_diff < 1e-3, f"LGB export parity mismatch for {name}: max_diff={max_diff:.5f}"
+    return lgb_trees, lgb_init, va_prob, float(roc_auc_score(y_va, va_prob))
 
 
 def _fit_winprob_hybrid(
@@ -530,18 +640,16 @@ def _fit_winprob_hybrid(
     feat_names: List[str],
     use_gpu: bool,
 ) -> Tuple[Dict[str, Any], float, float, str, float]:
-    """Train a domain-monotonic Logistic + shallow XGBoost-GPU ensemble for win probability."""
+    """Train a 3-model domain-monotonic Logistic + XGBoost-GPU + LightGBM ensemble for win probability."""
     from scipy.optimize import minimize
     from sklearn.preprocessing import StandardScaler
 
     t0 = time.perf_counter()
-    # 1) Non-negative L2-regularized Logistic Regression on team advantage features
-    #    (more kills / gold / items / levels / alive teammates can never decrease win probability!)
     scaler = StandardScaler()
     X_tr_s = scaler.fit_transform(X_tr)
     X_va_s = scaler.transform(X_va)
     n_feat = X_tr_s.shape[1]
-    l2_reg = 0.08
+    l2_reg = 0.06
 
     def _loss_and_grad(params: np.ndarray) -> Tuple[float, np.ndarray]:
         w, b = params[:-1], params[-1]
@@ -553,47 +661,51 @@ def _fit_winprob_hybrid(
         gb = float(np.sum(diff))
         return loss, np.append(gw, gb)
 
-    # Feature 0 is t_min (unconstrained near 0); features 1..11 are ally advantages (strictly >= 0)
     bounds = [(-0.05, 0.05)] + [(0.0, 4.0)] * (n_feat - 1) + [(-2.0, 2.0)]
     res = minimize(_loss_and_grad, np.zeros(n_feat + 1), jac=True, method="L-BFGS-B", bounds=bounds)
     w_s, b_s = res.x[:-1], float(res.x[-1])
     lr_va_prob = 1.0 / (1.0 + np.exp(-np.clip(X_va_s @ w_s + b_s, -20.0, 20.0)))
     lr_auc = roc_auc_score(y_va, lr_va_prob)
 
-    # Fold StandardScaler directly into raw-feature linear weights/bias for zero-dep inference!
     scale_safe = np.where(scaler.scale_ == 0, 1.0, scaler.scale_)
     raw_weights = (w_s / scale_safe).tolist()
     raw_bias = float(b_s - np.sum(w_s * scaler.mean_ / scale_safe))
 
-    # 2) Domain-monotonic shallow XGBoost captures non-linear time x item x level interactions
     mono = tuple([0] + [1] * (n_feat - 1))
-    spec_xgb, xgb_auc, _, backend, _ = _fit_fast_gbdt(
+    spec_xgb, xgb_auc, _, backend, _, xgb_va_prob = _fit_fast_gbdt(
         X_tr, y_tr, X_va, y_va,
-        "win_prob", feat_names, n_est=65, max_depth=2, use_gpu=use_gpu,
+        "win_prob", feat_names, n_est=80, max_depth=3, use_gpu=use_gpu,
         monotone_constraints=mono,
     )
-    xgb_va_prob = _eval_exported_trees(spec_xgb, X_va)
+    lgb_trees, lgb_init, lgb_va_prob, lgb_auc = _fit_lgb_sibling(
+        X_tr, y_tr, X_va, y_va, "win_prob", n_est=80, max_depth=3, monotone_constraints=mono
+    )
 
-    # Pick optimal blend weight minimizing validation Brier score while maximizing ROC-AUC
-    best_w, best_auc, best_brier, best_score = 0.5, 0.0, 1.0, -999.0
-    for lw in (0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.0):
-        blend = lw * lr_va_prob + (1.0 - lw) * xgb_va_prob
-        a = roc_auc_score(y_va, blend)
-        b = brier_score_loss(y_va, blend)
-        score = a - 0.15 * b
-        if score > best_score:
-            best_score, best_auc, best_brier, best_w = score, a, b, lw
+    best_lw, best_gw, best_auc, best_brier, best_score = 0.4, 0.5, 0.0, 1.0, -999.0
+    for gw in (0.0, 0.35, 0.50, 0.65, 1.0):
+        tree_p = (1.0 - gw) * xgb_va_prob + gw * lgb_va_prob
+        for lw in (0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.0):
+            blend = lw * lr_va_prob + (1.0 - lw) * tree_p
+            a = roc_auc_score(y_va, blend)
+            b = brier_score_loss(y_va, blend)
+            score = a - 0.15 * b
+            if score > best_score:
+                best_score, best_auc, best_brier, best_lw, best_gw = score, a, b, lw, gw
 
     fit_ms = (time.perf_counter() - t0) * 1000.0
-    spec_xgb["linear_weight"] = best_w
+    if best_gw > 0.0:
+        spec_xgb["lgb_trees"] = lgb_trees
+        spec_xgb["lgb_init_score"] = lgb_init
+        spec_xgb["lgb_weight"] = best_gw
+    spec_xgb["linear_weight"] = best_lw
     spec_xgb["linear_coef"] = [round(float(w), 6) for w in raw_weights]
     spec_xgb["linear_bias"] = round(raw_bias, 6)
     spec_xgb["val_auc"] = round(float(best_auc), 4)
     print(
-        f"    (win_prob sub-models: MonotonicLR AUC={lr_auc:.4f}, MonotonicXGB AUC={xgb_auc:.4f} -> Blend(w={best_w:.2f}) AUC={best_auc:.4f})",
+        f"    (win_prob sub-models: MonoLR={lr_auc:.4f}, MonoXGB={xgb_auc:.4f}, MonoLGB={lgb_auc:.4f} -> Blend(lw={best_lw:.2f},lgb={best_gw:.2f}) AUC={best_auc:.4f})",
         flush=True,
     )
-    return spec_xgb, best_auc, best_brier, f"MonotonicLinear+{backend}", fit_ms
+    return spec_xgb, best_auc, best_brier, f"MonoLinear+{backend}+LightGBM", fit_ms
 
 
 def _fit_fast_gbdt(
@@ -607,10 +719,10 @@ def _fit_fast_gbdt(
     max_depth: int,
     use_gpu: bool,
     monotone_constraints: Tuple[int, ...] = (),
-    learning_rate: float = 0.045,
+    learning_rate: float = 0.04,
     min_child_weight: int = 45,
     reg_lambda: float = 12.0,
-) -> Tuple[Dict[str, Any], float, float, str, float]:
+) -> Tuple[Dict[str, Any], float, float, str, float, np.ndarray]:
     import xgboost as xgb
 
     t0 = time.perf_counter()
@@ -664,7 +776,6 @@ def _fit_fast_gbdt(
     brier = brier_score_loss(y_va, va_prob)
 
     booster = clf.get_booster()
-    # Read exact base_score margin stored in booster config
     cfg_json = json.loads(booster.save_config())
     bs_raw = cfg_json["learner"]["learner_model_param"]["base_score"]
     if isinstance(bs_raw, str):
@@ -683,16 +794,54 @@ def _fit_fast_gbdt(
         "features": feat_names,
         "strict_lt": True,
         "init_score": round(init_score, 6),
-        "learning_rate": 1.0,  # XGBoost leaf weights already include learning_rate!
+        "learning_rate": 1.0,
         "val_auc": round(float(auc), 4),
         "n_samples": int(len(y_tr) + len(y_va)),
         "trees": trees,
     }
-    # Assert bit-level parity between CUDA XGBoost and our zero-dep pure-Python evaluator!
-    exported_prob = _eval_exported_trees(spec, X_va[:500])
+    exported_prob = _eval_exported_trees(trees, init_score, True, X_va[:500])
     max_diff = float(np.max(np.abs(exported_prob - va_prob[:500])))
     assert max_diff < 1e-3, f"Export parity mismatch for {name}: max_diff={max_diff:.5f}"
-    return spec, auc, brier, backend, fit_ms
+    return spec, auc, brier, backend, fit_ms, va_prob
+
+
+def _fit_xgb_lgb_ensemble(
+    X_tr: np.ndarray,
+    y_tr: np.ndarray,
+    X_va: np.ndarray,
+    y_va: np.ndarray,
+    name: str,
+    feat_names: List[str],
+    n_est: int,
+    max_depth: int,
+    use_gpu: bool,
+) -> Tuple[Dict[str, Any], float, float, str, float]:
+    t0 = time.perf_counter()
+    spec_xgb, xgb_auc, _, backend, _, xgb_p = _fit_fast_gbdt(
+        X_tr, y_tr, X_va, y_va, name, feat_names, n_est=n_est, max_depth=max_depth, use_gpu=use_gpu
+    )
+    lgb_trees, lgb_init, lgb_p, lgb_auc = _fit_lgb_sibling(
+        X_tr, y_tr, X_va, y_va, name, n_est=n_est, max_depth=max_depth
+    )
+    best_gw, best_auc, best_brier, best_sc = 0.5, 0.0, 1.0, -999.0
+    for gw in (0.0, 0.25, 0.35, 0.50, 0.65, 0.75, 1.0):
+        bl = (1.0 - gw) * xgb_p + gw * lgb_p
+        a = roc_auc_score(y_va, bl)
+        b = brier_score_loss(y_va, bl)
+        sc = a - 0.15 * b
+        if sc > best_sc:
+            best_sc, best_auc, best_brier, best_gw = sc, a, b, gw
+    if best_gw > 0.0:
+        spec_xgb["lgb_trees"] = lgb_trees
+        spec_xgb["lgb_init_score"] = lgb_init
+        spec_xgb["lgb_weight"] = best_gw
+    spec_xgb["val_auc"] = round(float(best_auc), 4)
+    fit_ms = (time.perf_counter() - t0) * 1000.0
+    print(
+        f"    ({name} sub-models: XGB-GPU={xgb_auc:.4f}, LightGBM={lgb_auc:.4f} -> Ensemble(lgb={best_gw:.2f}) AUC={best_auc:.4f})",
+        flush=True,
+    )
+    return spec_xgb, best_auc, best_brier, f"{backend}+LightGBM", fit_ms
 
 
 def train_and_export(shard_count: int, use_gpu: bool, out_json: Path) -> None:
@@ -747,8 +896,9 @@ def train_and_export(shard_count: int, use_gpu: bool, out_json: Path) -> None:
                 "ejg_miss", "ejg_lv_diff", "esup_dist", "ajg_dist", "emid_alive", "emid_lv_diff",
                 "ejg_closing", "esup_closing", "min_ganker_dist", "emid_dist", "hp_drop_5s",
                 "ejg_ult_window", "obj_pressure_soon",
+                "ally_mid_mobility", "ejg_gank_threat", "esup_roam_affinity", "emid_cc_setup",
             ],
-            95,
+            120,
             4,
         ),
         (
@@ -759,8 +909,9 @@ def train_and_export(shard_count: int, use_gpu: bool, out_json: Path) -> None:
                 "enemy_no_flash", "mid_wave", "lane_wave", "lv_adv", "item_adv", "obj_match",
                 "dist_mid_to_lane", "ajg_dist_to_lane", "ejg_dist_to_lane", "emid_dist_to_lane",
                 "ally_lane_hp", "numbers_adv", "lane_power_diff", "team_kill_diff",
+                "ally_mid_roam_affinity", "ally_mid_semi_global", "ally_lane_cc", "enemy_lane_mobility",
             ],
-            95,
+            120,
             4,
         ),
     ]
@@ -776,7 +927,7 @@ def train_and_export(shard_count: int, use_gpu: bool, out_json: Path) -> None:
                 feat_names, use_gpu=use_gpu,
             )
         else:
-            spec, auc, brier, backend, fit_ms = _fit_fast_gbdt(
+            spec, auc, brier, backend, fit_ms = _fit_xgb_lgb_ensemble(
                 X[tr_mask], y[tr_mask], X[va_mask], y[va_mask],
                 name, feat_names, n_est, depth, use_gpu=use_gpu,
             )

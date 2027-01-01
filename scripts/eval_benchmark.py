@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import concurrent.futures
 import io
 import json
 import math
+import os
 import sys
 import tarfile
 import time
@@ -95,8 +97,14 @@ def run_benchmark() -> None:
     assert pro_ml.loaded, "pro_gbdt_models.json not loaded"
 
     win_parts, gank_parts, roam_parts = [], [], []
-    for idx, sp in enumerate(shard_paths):
-        d = extract_single_shard((str(sp), idx * 1000))
+    tasks = [(str(sp), idx * 1000) for idx, sp in enumerate(shard_paths)]
+    workers = min(len(tasks), max(1, (os.cpu_count() or 4) // 2))
+    if workers > 1:
+        with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as ex:
+            shard_res = list(ex.map(extract_single_shard, tasks))
+    else:
+        shard_res = [extract_single_shard(tasks[0])]
+    for d in shard_res:
         win_parts.append(d["win"])
         gank_parts.append(d["gank"])
         roam_parts.append(d["roam"])
@@ -121,8 +129,8 @@ def run_benchmark() -> None:
     p_win_base = np.asarray([_rule_winprob_baseline(r) for r in Xw_v])
     p_win_gbdt = np.asarray([pro_ml.win_prob_model.predict_proba(r) for r in Xw_v])
     print(f"[1. 实时胜率预测 | 未见样本 n={len(yw_v)}]")
-    print(f"  简单经济线性估算 (Baseline)           : ROC-AUC={roc_auc_score(yw_v, p_win_base):.4f} | Brier={brier_score_loss(yw_v, p_win_base):.4f} | Acc={( (p_win_base>=0.5)==yw_v ).mean()*100:.1f}%")
-    print(f"  v1.0.0 职业赛 塔龙+单调融合模型(18维) : ROC-AUC={roc_auc_score(yw_v, p_win_gbdt):.4f} | Brier={brier_score_loss(yw_v, p_win_gbdt):.4f} | Acc={( (p_win_gbdt>=0.5)==yw_v ).mean()*100:.1f}%")
+    print(f"  简单经济线性估算 (Baseline)              : ROC-AUC={roc_auc_score(yw_v, p_win_base):.4f} | Brier={brier_score_loss(yw_v, p_win_base):.4f} | Acc={( (p_win_base>=0.5)==yw_v ).mean()*100:.1f}%")
+    print(f"  v1.1.0 1000场 塔龙+三模型单调集成(18维)  : ROC-AUC={roc_auc_score(yw_v, p_win_gbdt):.4f} | Brier={brier_score_loss(yw_v, p_win_gbdt):.4f} | Acc={( (p_win_gbdt>=0.5)==yw_v ).mean()*100:.1f}%")
 
     # 2) Mid Gank Risk (next 25s)
     m_g = np.isin(gg, list(val_gids))
@@ -132,13 +140,15 @@ def run_benchmark() -> None:
     s_gank_gbdt = (1.0 - np.power(np.clip(1.0 - p_gank_raw, 0.0, 1.0), 3.2)) * 100.0
     s_gank_v08 = np.clip(s_gank_rule + np.clip((s_gank_gbdt - s_gank_rule) * 0.28, -10.0, 10.0), 2.0, 98.0)
     s_gank_v10 = np.clip(s_gank_rule + np.clip((s_gank_gbdt - s_gank_rule) * 0.62, -25.0, 25.0), 2.0, 98.0)
+    s_gank_v11 = np.clip(s_gank_rule + np.clip(0.25 * s_gank_rule + 0.75 * s_gank_gbdt - s_gank_rule, -32.0, 32.0), 2.0, 98.0)
 
     print(f"\n[2. 25秒被 Gank 预警 | 未见样本 n={len(yg_v)}, 真实被抓基线率={yg_v.mean()*100:.1f}%]")
     for label, sc in [
-        ("v0.7.0 纯规则引擎 (Baseline)       ", s_gank_rule),
-        ("v0.8.0 规则+GBDT轻度校准(28%±10)   ", s_gank_v08),
-        ("v1.0.0 规则+时空GBDT融合(62%±25)   ", s_gank_v10),
-        ("v1.0.0 纯时空 XGBoost-GPU (20维)   ", s_gank_gbdt),
+        ("v0.7.0 纯规则引擎 (Baseline)            ", s_gank_rule),
+        ("v0.8.0 规则+GBDT轻度校准(28%±10)        ", s_gank_v08),
+        ("v1.0.0 规则+时空GBDT融合(62%±25)        ", s_gank_v10),
+        ("v1.1.0 规则+双模型集成融合(75%±32)      ", s_gank_v11),
+        ("v1.1.0 纯XGB+LGB时空英雄集成(24维)      ", s_gank_gbdt),
     ]:
         auc = roc_auc_score(yg_v, sc)
         p15, lift = _top_k_precision(yg_v, sc, 0.15)
@@ -152,13 +162,15 @@ def run_benchmark() -> None:
     s_roam_gbdt = (1.0 - np.power(np.clip(1.0 - p_roam_raw, 0.0, 1.0), 5.0)) * 100.0
     s_roam_v08 = np.clip(s_roam_rule + np.clip((s_roam_gbdt - s_roam_rule) * 0.22, -8.0, 8.0), 0.0, 100.0)
     s_roam_v10 = np.clip(s_roam_rule + np.clip((s_roam_gbdt - s_roam_rule) * 0.58, -24.0, 24.0), 0.0, 100.0)
+    s_roam_v11 = np.clip(s_roam_rule + np.clip(0.28 * s_roam_rule + 0.72 * s_roam_gbdt - s_roam_rule, -32.0, 32.0), 0.0, 100.0)
 
     print(f"\n[3. 35秒抓边窗口预测 | 未见样本 n={len(yr_v)}, 边路真实击杀基线率={yr_v.mean()*100:.1f}%]")
     for label, sc in [
-        ("v0.7.0 纯规则引擎 (Baseline)       ", s_roam_rule),
-        ("v0.8.0 规则+GBDT轻度校准(22%±8)    ", s_roam_v08),
-        ("v1.0.0 规则+空间HUD融合(58%±24)    ", s_roam_v10),
-        ("v1.0.0 纯空间HUD XGBoost-GPU (21维)", s_roam_gbdt),
+        ("v0.7.0 纯规则引擎 (Baseline)            ", s_roam_rule),
+        ("v0.8.0 规则+GBDT轻度校准(22%±8)         ", s_roam_v08),
+        ("v1.0.0 规则+空间HUD融合(58%±24)         ", s_roam_v10),
+        ("v1.1.0 规则+双模型集成融合(72%±32)      ", s_roam_v11),
+        ("v1.1.0 纯XGB+LGB空间英雄集成(25维)      ", s_roam_gbdt),
     ]:
         auc = roc_auc_score(yr_v, sc)
         p15, lift = _top_k_precision(yr_v, sc, 0.15)

@@ -421,6 +421,9 @@ class AccuracyAuditSnapshot:
     ai_factual_pct: Optional[float] = None
     ai_avg_conf: float = 0.0
     ai_avg_ms: int = 0
+    lifetime_matches: int = 0
+    lifetime_gank_precision_pct: Optional[float] = None
+    lifetime_roam_hit_rate_pct: Optional[float] = None
     recent_events: List[Dict[str, Any]] = field(default_factory=list)
 
 

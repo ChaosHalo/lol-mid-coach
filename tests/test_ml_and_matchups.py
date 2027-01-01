@@ -257,3 +257,55 @@ def test_live_api_objective_events_and_battlefield_adapter_dynamic_regimes() -> 
     assert bf3.roam_threshold >= 72.0
     assert bf3.wave_bias == "SAFE_CONTROL"
     assert "降噪" in bf3.self_calib_note
+
+
+def test_cross_match_persistent_calibration_and_jungle_eta(tmp_path) -> None:
+    from lol_coach.engine.accuracy_auditor import LiveAccuracyAuditor
+    from lol_coach.engine.gank_model import evaluate_gank_risk
+    from lol_coach.models import GankAssessment, MinimapSnapshot, TrackedChampion
+
+    calib_file = tmp_path / "live_calibration.json"
+    aud1 = LiveAccuracyAuditor(persist_path=calib_file)
+    payload = {
+        "gameData": {"gameTime": 210.0},
+        "activePlayer": {"riotId": "Me#1", "level": 5, "abilities": {"Q": {"abilityLevel": 3}, "R": {"abilityLevel": 0}}},
+        "allPlayers": [
+            {"riotId": "Me#1", "rawChampionName": "game_character_displayname_Kled", "team": "ORDER", "position": "MIDDLE", "level": 5, "scores": {"kills": 0, "deaths": 0, "assists": 0}},
+            {"riotId": "JG#E", "rawChampionName": "game_character_displayname_LeeSin", "team": "CHAOS", "position": "JUNGLE", "level": 5, "scores": {"kills": 0, "deaths": 0, "assists": 0}},
+        ],
+        "events": {"Events": []},
+    }
+    gs0 = LiveClientAPIClient.parse_allgamedata(payload)
+    mm_fog = MinimapSnapshot(
+        game_time=210.0,
+        champions={
+            "Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=False, last_seen_x=0.28, last_seen_y=0.30, last_seen_time=204.0),
+        },
+    )
+    # 1) Jungle ETA predictor produces a crisp ETA / clear-window factor when enemy JG is in Fog
+    gank_res = evaluate_gank_risk(gs0, mm_fog)
+    assert any("野区路径推演" in f for f in gank_res.factors)
+
+    # 2) Persistent cross-match accuracy calibration saves & reloads cleanly across matches
+    gk_hi = GankAssessment(probability=78.0, level="CRITICAL", lean_side="BOT", lean_label="靠下", primary_threat="盲僧")
+    aud1.update(gs0, mm_fog, gk_hi, None)
+    payload["gameData"]["gameTime"] = 220.0
+    gs1 = LiveClientAPIClient.parse_allgamedata(payload)
+    mm_hit = MinimapSnapshot(
+        game_time=220.0,
+        champions={
+            "Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=True, x=0.46, y=0.44),
+        },
+    )
+    s_done = aud1.update(gs1, mm_hit, GankAssessment(probability=20.0, level="LOW", lean_side="CENTER", lean_label="中线", primary_threat=None), None)
+    assert s_done.lifetime_matches == 1
+    assert s_done.lifetime_gank_precision_pct == 100.0
+    assert calib_file.exists()
+
+    # Reload into fresh auditor instance (simulating app restart / next match)
+    aud2 = LiveAccuracyAuditor(persist_path=calib_file)
+    s_next = aud2.update(gs0, mm_fog, GankAssessment(probability=20.0, level="LOW", lean_side="CENTER", lean_label="中线", primary_threat=None), None)
+    assert s_next.lifetime_matches == 1
+    assert s_next.lifetime_gank_precision_pct == 100.0

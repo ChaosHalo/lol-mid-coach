@@ -1,11 +1,11 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "min_runtime_version": 1,
-  "published_at": "2026-12-31",
-  "changelog": "v1.0.0: 1) 二代时空+资源特征模型重训（RTX 4070 CUDA，零线上依赖）：胜率18维融合塔/龙/大龙/巢虫（AUC 0.9068 / Acc 81.9%），25秒防抓20维加入野辅趋近速度/敌中压迫/5秒掉血（线上融合AUC 0.7380，Top15%命中28.3%/3.00x），35秒抓边21维加入精确空间距离/队友HUD血量/局部人数差/分路战力差（线上融合AUC跃升至0.7370，Top15%命中16.0%/2.64x，纯XGB达0.7812/3.03x）；2) 新增实时战场态势自适应引擎（BattlefieldAdapter）：自动切换顺风滚雪球/逆风止损/资源团抢线/高频混战/中后期抓单态势，自动围绕优势核、规避敌方肥点，并结合实战验真闭环动态调节防抓灵敏度与抓边门槛；3) 新增战局突变事件驱动AI慢脑即时重算与看板态势面板。",
-  "zip_filename": "update_v1.0.0.zip",
-  "zip_size": 188728,
-  "sha256": "88792d6d3eb3dabb914564271cbad4601b4eb6102c7bf747a666d92c38d00ea7",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v1.0.0.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v1.0.0/LoL-Mid-Coach-v1.0.0-Portable.zip"
+  "published_at": "2027-01-01",
+  "changelog": "v1.1.0: 1) 训练数据扩容10倍至1000场2026 Patch 16.1-16.4职业赛（711,321条时序样本），升级为XGBoost-GPU+LightGBM+单调线性三算法堆叠集成并注入24/25维英雄技能机制特征；在严格未见的200场职业赛(141,450样本)基准上，胜率AUC 0.8428(+0.0172 vs 基线)，25秒防抓线上融合AUC 0.7484(Top15%命中30.8%/2.87x)，35秒抓边线上融合AUC 0.7444(Top15%命中22.5%/2.92x，较纯规则+76%命中率)；2) 新增敌方打野迷雾路径与到中ETA倒计时推演；3) 新增跨对局持久化准确率统计(data/live_calibration.json)与2026赛季英雄档案补全。",
+  "zip_filename": "update_v1.1.0.zip",
+  "zip_size": 245774,
+  "sha256": "c79777967ab13b1f896296443b2e3737a32b37c753d1a46d38ffe34adfef0324",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v1.1.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v1.1.0/LoL-Mid-Coach-v1.1.0-Portable.zip"
 }

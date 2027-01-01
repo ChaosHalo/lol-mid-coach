@@ -2047,6 +2047,16 @@
       // Live Post-Alert Accuracy Auditor card
       if (snap.accuracy_audit) {
         const au = snap.accuracy_audit;
+        const ltTag = document.getElementById('auditSummaryTag');
+        if (au.lifetime_matches > 0) {
+          const gStr = au.lifetime_gank_precision_pct !== null && au.lifetime_gank_precision_pct !== undefined
+            ? `防抓${au.lifetime_gank_precision_pct.toFixed(0)}%` : '防抓--';
+          const rStr = au.lifetime_roam_hit_rate_pct !== null && au.lifetime_roam_hit_rate_pct !== undefined
+            ? `抓边${au.lifetime_roam_hit_rate_pct.toFixed(0)}%` : '抓边--';
+          ltTag.textContent = `累计 ${au.lifetime_matches} 局 · ${gStr} · ${rStr}`;
+        } else {
+          ltTag.textContent = '自动事后核验中';
+        }
         document.getElementById('auditGankRate').textContent =
           au.gank_precision_pct !== null && au.gank_precision_pct !== undefined
             ? `${au.gank_precision_pct.toFixed(0)}% (${au.gank_hits}/${au.gank_total})`

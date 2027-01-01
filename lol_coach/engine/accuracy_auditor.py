@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import math
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
 from lol_coach.models import (
@@ -52,11 +54,67 @@ class LiveAccuracyAuditor:
     GANK_COOLDOWN_SEC = 20.0
     ROAM_COOLDOWN_SEC = 30.0
 
-    def __init__(self) -> None:
+    DEFAULT_CALIB_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "live_calibration.json"
+
+    def __init__(self, persist_path: Optional[Path] = None, auto_persist_live: bool = True) -> None:
+        self._persist_path: Path = persist_path or self.DEFAULT_CALIB_PATH
+        self._auto_persist_live: bool = auto_persist_live
+        self._explicit_persist: bool = persist_path is not None
+        self._lifetime: Dict[str, Any] = self._load_lifetime()
+        self._match_counted_in_lifetime: bool = False
         self.reset()
+
+    def _load_lifetime(self) -> Dict[str, Any]:
+        default = {
+            "matches": 0,
+            "gank_total": 0,
+            "gank_hits": 0,
+            "gank_missed": 0,
+            "roam_total": 0,
+            "roam_hits": 0,
+            "ai_total": 0,
+            "ai_factual_ok": 0,
+            "by_champion": {},
+        }
+        try:
+            if self._persist_path.exists():
+                raw = json.loads(self._persist_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    default.update(raw)
+        except Exception:
+            pass
+        return default
+
+    def _save_lifetime(self) -> None:
+        try:
+            self._persist_path.parent.mkdir(parents=True, exist_ok=True)
+            self._persist_path.write_text(
+                json.dumps(self._lifetime, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+
+    def _bump_lifetime(self, game_state: GameState, **deltas: int) -> None:
+        if not (self._explicit_persist or (self._auto_persist_live and game_state.source == "live")):
+            return
+        if not self._match_counted_in_lifetime:
+            self._lifetime["matches"] = int(self._lifetime.get("matches", 0)) + 1
+            self._match_counted_in_lifetime = True
+        for k, v in deltas.items():
+            self._lifetime[k] = int(self._lifetime.get(k, 0)) + int(v)
+        ap = game_state.active_player()
+        if ap is not None and ap.champ_id:
+            by_c = self._lifetime.setdefault("by_champion", {})
+            c_rec = by_c.setdefault(ap.champ_id, {"gank_total": 0, "gank_hits": 0, "roam_total": 0, "roam_hits": 0})
+            for ck in ("gank_total", "gank_hits", "roam_total", "roam_hits"):
+                if ck in deltas:
+                    c_rec[ck] = int(c_rec.get(ck, 0)) + int(deltas[ck])
+        self._save_lifetime()
 
     def reset(self) -> None:
         self._last_t: float = 0.0
+        self._match_counted_in_lifetime = False
         self._last_mid_deaths: Optional[int] = None
         self._recent_gank_probs: Deque[tuple] = deque(maxlen=80)
 
@@ -160,9 +218,11 @@ class LiveAccuracyAuditor:
             if hit_reason:
                 self.gank_total += 1
                 self.gank_hits += 1
+                self._bump_lifetime(game_state, gank_total=1, gank_hits=1)
                 self._record_event(tk.created_t, "gank", f"防抓预警({int(tk.prob)}%)", "HIT", hit_reason)
             elif dt >= self.GANK_WINDOW_SEC:
                 self.gank_total += 1
+                self._bump_lifetime(game_state, gank_total=1)
                 self._record_event(tk.created_t, "gank", f"防抓预警({int(tk.prob)}%)", "MISS", "25秒内安全无事（预防性/偏高预警）")
             else:
                 still_pending_ganks.append(tk)
@@ -175,6 +235,7 @@ class LiveAccuracyAuditor:
             ejg = game_state.get_by_role(enemy_team, "JUNGLE")
             if max_recent_prob < 35.0 and ejg is not None and not ejg.is_dead:
                 self.gank_missed += 1
+                self._bump_lifetime(game_state, gank_missed=1)
                 self._record_event(t, "missed_gank", "防抓漏报检测", "MISS", f"中路阵亡前15秒最高风险仅{int(max_recent_prob)}%")
         self._last_mid_deaths = cur_deaths
 
@@ -203,6 +264,7 @@ class LiveAccuracyAuditor:
             if cur_lane_deaths > rtk.start_enemy_lane_deaths or cur_ka > rtk.start_mid_ka:
                 self.roam_total += 1
                 self.roam_hits += 1
+                self._bump_lifetime(game_state, roam_total=1, roam_hits=1)
                 self._record_event(
                     rtk.created_t,
                     "roam",
@@ -212,6 +274,7 @@ class LiveAccuracyAuditor:
                 )
             elif dt >= self.ROAM_WINDOW_SEC:
                 self.roam_total += 1
+                self._bump_lifetime(game_state, roam_total=1)
                 self._record_event(
                     rtk.created_t,
                     "roam",
@@ -255,15 +318,24 @@ class LiveAccuracyAuditor:
                     and not any(nw in call_txt for nw in _NEGATION_WORDS)
                 )
                 if ult_hallucination:
+                    self._bump_lifetime(game_state, ai_total=1)
                     self._record_event(t, "ai", "AI 事实核查", "MISS", f"未学大招但建议「{call_txt[:18]}」")
                 else:
                     self.ai_factual_ok += 1
+                    self._bump_lifetime(game_state, ai_total=1, ai_factual_ok=1)
 
         gank_prec = round((self.gank_hits / float(self.gank_total)) * 100.0, 1) if self.gank_total > 0 else None
         roam_rate = round((self.roam_hits / float(self.roam_total)) * 100.0, 1) if self.roam_total > 0 else None
         ai_ok_pct = round((self.ai_factual_ok / float(self.ai_total)) * 100.0, 1) if self.ai_total > 0 else None
         ai_avg_conf = round(self._ai_conf_sum / float(self.ai_total), 1) if self.ai_total > 0 else 0.0
         ai_avg_ms = int(round(self._ai_ms_sum / float(self.ai_total))) if self.ai_total > 0 else 0
+
+        lt_gt = int(self._lifetime.get("gank_total", 0))
+        lt_gh = int(self._lifetime.get("gank_hits", 0))
+        lt_rt = int(self._lifetime.get("roam_total", 0))
+        lt_rh = int(self._lifetime.get("roam_hits", 0))
+        lt_gank_pct = round((lt_gh / float(lt_gt)) * 100.0, 1) if lt_gt > 0 else None
+        lt_roam_pct = round((lt_rh / float(lt_rt)) * 100.0, 1) if lt_rt > 0 else None
 
         return AccuracyAuditSnapshot(
             gank_total=self.gank_total,
@@ -280,5 +352,8 @@ class LiveAccuracyAuditor:
             ai_factual_pct=ai_ok_pct,
             ai_avg_conf=ai_avg_conf,
             ai_avg_ms=ai_avg_ms,
+            lifetime_matches=int(self._lifetime.get("matches", 0)),
+            lifetime_gank_precision_pct=lt_gank_pct,
+            lifetime_roam_hit_rate_pct=lt_roam_pct,
             recent_events=list(self._recent_events),
         )

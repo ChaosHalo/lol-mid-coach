@@ -12,3 +12,4 @@ app.bak/
 .pending_update
 .just_updated
 secrets.local.json
+data/live_calibration.json

@@ -49,6 +49,14 @@ CHAMPION_DB: Dict[str, ChampionProfile] = {
     "MasterYi": ChampionProfile("MasterYi", "剑圣", ("JUNGLE",), gank_threat=0.52, early_gank_time=205, level6_spike=0.78, cc_setup=0.20, mobility=0.70, waveclear=0.65, roam_affinity=0.60),
     "Briar": ChampionProfile("Briar", "贝蕾亚", ("JUNGLE",), gank_threat=0.82, early_gank_time=185, level6_spike=0.88, cc_setup=0.78, mobility=0.75, waveclear=0.60, roam_affinity=0.82),
     "Skarner": ChampionProfile("Skarner", "蝎子", ("JUNGLE",), gank_threat=0.85, early_gank_time=180, level6_spike=0.90, cc_setup=0.90, mobility=0.65, waveclear=0.60, roam_affinity=0.80),
+    "Volibear": ChampionProfile("Volibear", "狗熊", ("JUNGLE", "TOP"), gank_threat=0.82, early_gank_time=175, level6_spike=0.85, cc_setup=0.82, mobility=0.58, waveclear=0.65, roam_affinity=0.78),
+    "Gragas": ChampionProfile("Gragas", "酒桶", ("JUNGLE", "TOP", "MIDDLE"), gank_threat=0.84, early_gank_time=175, level6_spike=0.82, cc_setup=0.88, mobility=0.70, waveclear=0.72, roam_affinity=0.80),
+    "Ivern": ChampionProfile("Ivern", "翠神", ("JUNGLE",), gank_threat=0.70, early_gank_time=180, level6_spike=0.75, cc_setup=0.78, mobility=0.45, waveclear=0.55, roam_affinity=0.78),
+    "Zyra": ChampionProfile("Zyra", "婕拉", ("JUNGLE", "UTILITY"), gank_threat=0.62, early_gank_time=195, level6_spike=0.78, cc_setup=0.80, mobility=0.25, waveclear=0.85, roam_affinity=0.60),
+    "Brand": ChampionProfile("Brand", "火男", ("JUNGLE", "UTILITY", "MIDDLE"), gank_threat=0.55, early_gank_time=200, level6_spike=0.78, cc_setup=0.68, mobility=0.25, waveclear=0.88, roam_affinity=0.55),
+    "Udyr": ChampionProfile("Udyr", "乌迪尔", ("JUNGLE", "TOP"), gank_threat=0.74, early_gank_time=185, level6_spike=0.55, cc_setup=0.78, mobility=0.72, waveclear=0.75, roam_affinity=0.75),
+    "Belveth": ChampionProfile("Belveth", "卑尔维斯", ("JUNGLE",), gank_threat=0.78, early_gank_time=175, level6_spike=0.75, cc_setup=0.68, mobility=0.88, waveclear=0.68, roam_affinity=0.80),
+    "Shyvana": ChampionProfile("Shyvana", "龙女", ("JUNGLE",), gank_threat=0.42, early_gank_time=215, level6_spike=0.82, cc_setup=0.25, mobility=0.55, waveclear=0.85, roam_affinity=0.50),
     "Wukong": ChampionProfile("MonkeyKing", "猴子", ("JUNGLE", "TOP"), gank_threat=0.76, early_gank_time=190, level6_spike=0.90, cc_setup=0.80, mobility=0.78, waveclear=0.55, roam_affinity=0.72),
     "MonkeyKing": ChampionProfile("MonkeyKing", "猴子", ("JUNGLE", "TOP"), gank_threat=0.76, early_gank_time=190, level6_spike=0.90, cc_setup=0.80, mobility=0.78, waveclear=0.55, roam_affinity=0.72),
 
@@ -92,6 +100,10 @@ CHAMPION_DB: Dict[str, ChampionProfile] = {
     "Tristana": ChampionProfile("Tristana", "小炮", ("MIDDLE", "BOTTOM"), gank_threat=0.55, cc_setup=0.35, mobility=0.84, waveclear=0.85, roam_affinity=0.55),
     "Corki": ChampionProfile("Corki", "飞机", ("MIDDLE", "BOTTOM"), gank_threat=0.50, cc_setup=0.25, mobility=0.72, waveclear=0.82, roam_affinity=0.55),
     "Smolder": ChampionProfile("Smolder", "斯莫德", ("MIDDLE", "BOTTOM"), gank_threat=0.35, cc_setup=0.25, mobility=0.62, waveclear=0.75, roam_affinity=0.38),
+    "Anivia": ChampionProfile("Anivia", "冰鸟", ("MIDDLE",), gank_threat=0.48, cc_setup=0.86, mobility=0.18, waveclear=0.92, roam_affinity=0.42),
+    "Swain": ChampionProfile("Swain", "乌鸦", ("MIDDLE", "UTILITY", "TOP"), gank_threat=0.58, cc_setup=0.80, mobility=0.25, waveclear=0.76, roam_affinity=0.58),
+    "Mel": ChampionProfile("Mel", "梅尔", ("MIDDLE", "UTILITY"), gank_threat=0.52, cc_setup=0.72, mobility=0.32, waveclear=0.84, roam_affinity=0.55),
+    "Naafiri": ChampionProfile("Naafiri", "纳亚菲利", ("MIDDLE", "JUNGLE"), gank_threat=0.76, level6_spike=0.85, cc_setup=0.42, mobility=0.88, waveclear=0.72, roam_affinity=0.88),
 
     # --- Supports (critical for Mid roam ganks & bot roam setup!) ---
     "Thresh": ChampionProfile("Thresh", "锤石", ("UTILITY",), gank_threat=0.86, cc_setup=0.92, mobility=0.45, roam_affinity=0.88),
@@ -130,8 +142,16 @@ CHAMPION_DB: Dict[str, ChampionProfile] = {
     "Garen": ChampionProfile("Garen", "盖伦", ("TOP",), cc_setup=0.48, mobility=0.48, waveclear=0.72),
     "Riven": ChampionProfile("Riven", "锐雯", ("TOP",), cc_setup=0.78, mobility=0.90, waveclear=0.72),
     "Ambessa": ChampionProfile("Ambessa", "安蓓萨", ("TOP",), cc_setup=0.72, mobility=0.92, waveclear=0.68),
+    "Chogath": ChampionProfile("Chogath", "大虫子", ("TOP", "MIDDLE"), cc_setup=0.82, mobility=0.22, waveclear=0.78),
+    "DrMundo": ChampionProfile("DrMundo", "蒙多", ("TOP", "JUNGLE"), gank_threat=0.48, cc_setup=0.35, mobility=0.38, waveclear=0.72),
+    "Kennen": ChampionProfile("Kennen", "凯南", ("TOP", "MIDDLE"), cc_setup=0.88, mobility=0.68, waveclear=0.70),
+    "Sion": ChampionProfile("Sion", "塞恩", ("TOP",), cc_setup=0.86, mobility=0.35, waveclear=0.82, semi_global_ult=True, ult_verb="开车撞"),
+    "Gwen": ChampionProfile("Gwen", "格温", ("TOP", "JUNGLE"), gank_threat=0.52, cc_setup=0.25, mobility=0.72, waveclear=0.78),
+    "Zaahen": ChampionProfile("Zaahen", "扎恒", ("TOP", "JUNGLE"), gank_threat=0.75, cc_setup=0.72, mobility=0.75, waveclear=0.68),
 
     # --- ADCs ---
+    "Kalista": ChampionProfile("Kalista", "滑板鞋", ("BOTTOM",), cc_setup=0.55, mobility=0.86, waveclear=0.65),
+    "Yunara": ChampionProfile("Yunara", "芸阿娜", ("BOTTOM",), cc_setup=0.35, mobility=0.62, waveclear=0.74),
     "Jinx": ChampionProfile("Jinx", "金克丝", ("BOTTOM",), cc_setup=0.52, mobility=0.22, waveclear=0.78),
     "Kaisa": ChampionProfile("Kaisa", "卡莎", ("BOTTOM",), cc_setup=0.25, mobility=0.78, waveclear=0.70),
     "Ezreal": ChampionProfile("Ezreal", "伊泽瑞尔", ("BOTTOM",), cc_setup=0.15, mobility=0.90, waveclear=0.55),

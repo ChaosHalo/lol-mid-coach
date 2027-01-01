@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from lol_coach.data.champions import get_champion_profile
 from lol_coach.models import (
     EnemyFlashTimer,
     GameState,
@@ -23,7 +24,7 @@ def _sigmoid(x: float) -> float:
 
 
 class _CompactGBDT:
-    """Zero-dependency pure-Python binary GBDT (+ optional calibrated linear blend) evaluator."""
+    """Zero-dependency pure-Python binary GBDT ensemble (XGBoost + optional LightGBM + optional Linear)."""
 
     def __init__(self, spec: Dict[str, Any]) -> None:
         self.name: str = str(spec.get("name", ""))
@@ -34,15 +35,25 @@ class _CompactGBDT:
         self.n_samples: int = int(spec.get("n_samples", 0))
         self.trees: List[Dict[str, List[Any]]] = list(spec.get("trees") or [])
         self.strict_lt: bool = bool(spec.get("strict_lt", False))
+        # Optional LightGBM sibling ensemble (uses <= splits)
+        self.lgb_trees: List[Dict[str, List[Any]]] = list(spec.get("lgb_trees") or [])
+        self.lgb_init_score: float = float(spec.get("lgb_init_score", 0.0))
+        self.lgb_weight: float = float(spec.get("lgb_weight", 0.0))
+        # Optional folded monotonic linear blend
         self.linear_weight: float = float(spec.get("linear_weight", 0.0))
         self.linear_coef: List[float] = [float(x) for x in (spec.get("linear_coef") or [])]
         self.linear_bias: float = float(spec.get("linear_bias", 0.0))
 
-    def predict_proba(self, feat_vec: Sequence[float]) -> float:
-        score = self.init_score
-        lr = self.learning_rate
-        strict_lt = self.strict_lt
-        for tree in self.trees:
+    @staticmethod
+    def _eval_forest(
+        trees: List[Dict[str, List[Any]]],
+        init_score: float,
+        lr: float,
+        strict_lt: bool,
+        feat_vec: Sequence[float],
+    ) -> float:
+        score = init_score
+        for tree in trees:
             f_arr = tree["f"]
             t_arr = tree["t"]
             l_arr = tree["l"]
@@ -51,18 +62,18 @@ class _CompactGBDT:
             node = 0
             if strict_lt:
                 while f_arr[node] >= 0:
-                    if feat_vec[f_arr[node]] < t_arr[node]:
-                        node = l_arr[node]
-                    else:
-                        node = r_arr[node]
+                    node = l_arr[node] if feat_vec[f_arr[node]] < t_arr[node] else r_arr[node]
             else:
                 while f_arr[node] >= 0:
-                    if feat_vec[f_arr[node]] <= t_arr[node]:
-                        node = l_arr[node]
-                    else:
-                        node = r_arr[node]
+                    node = l_arr[node] if feat_vec[f_arr[node]] <= t_arr[node] else r_arr[node]
             score += lr * v_arr[node]
-        tree_prob = _sigmoid(score)
+        return _sigmoid(score)
+
+    def predict_proba(self, feat_vec: Sequence[float]) -> float:
+        tree_prob = self._eval_forest(self.trees, self.init_score, self.learning_rate, self.strict_lt, feat_vec)
+        if self.lgb_weight > 0.0 and self.lgb_trees:
+            lgb_prob = self._eval_forest(self.lgb_trees, self.lgb_init_score, 1.0, False, feat_vec)
+            tree_prob = (1.0 - self.lgb_weight) * tree_prob + self.lgb_weight * lgb_prob
         if self.linear_weight > 0.0 and len(self.linear_coef) == len(feat_vec):
             lin_logit = self.linear_bias + sum(w * x for w, x in zip(self.linear_coef, feat_vec))
             lin_prob = _sigmoid(lin_logit)
@@ -250,6 +261,11 @@ class ProEsportsMLModels:
             ):
                 obj_soon = 1.0
 
+        mid_prof = get_champion_profile(ally_mid.champ_id, "MIDDLE") if ally_mid else get_champion_profile("Ahri", "MIDDLE")
+        ejg_prof = get_champion_profile(enemy_jg.champ_id, "JUNGLE") if enemy_jg else get_champion_profile("LeeSin", "JUNGLE")
+        esup_prof = get_champion_profile(enemy_sup.champ_id, "UTILITY") if enemy_sup else get_champion_profile("Thresh", "UTILITY")
+        emid_prof = get_champion_profile(enemy_mid.champ_id, "MIDDLE") if enemy_mid else get_champion_profile("Orianna", "MIDDLE")
+
         vec = [
             t_min,
             hp_frac,
@@ -271,6 +287,10 @@ class ProEsportsMLModels:
             float(max(-0.4, min(0.8, hp_drop_5s))),
             ejg_ult_window,
             obj_soon,
+            float(mid_prof.mobility),
+            float(ejg_prof.gank_threat),
+            float(esup_prof.roam_affinity),
+            float(emid_prof.cc_setup),
         ]
         n_expected = len(self.gank_model.features) or len(vec)
         p = self.gank_model.predict_proba(vec[:n_expected])
@@ -406,6 +426,18 @@ class ProEsportsMLModels:
             or (lane == "TOP" and wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and (wave_clock.seconds_to_objective or 999.0) <= 55.0)
         ) else 0.0
 
+        mid_prof = get_champion_profile(ally_mid.champ_id, "MIDDLE") if ally_mid else get_champion_profile("Ahri", "MIDDLE")
+        ally_lane_cc = (
+            max(get_champion_profile(p.champ_id, p.role).cc_setup for p in ally_laners)
+            if ally_laners
+            else 0.60
+        )
+        enemy_lane_mob = (
+            sum(get_champion_profile(p.champ_id, p.role).mobility for p in enemy_laners) / len(enemy_laners)
+            if enemy_laners
+            else 0.50
+        )
+
         vec = [
             t_min,
             mid_lv,
@@ -428,6 +460,10 @@ class ProEsportsMLModels:
             numbers_adv,
             float(lane_power_diff),
             team_kill_diff,
+            float(mid_prof.roam_affinity),
+            1.0 if mid_prof.semi_global_ult else 0.0,
+            float(ally_lane_cc),
+            float(enemy_lane_mob),
         ]
         n_expected = len(self.roam_model.features) or len(vec)
         p = self.roam_model.predict_proba(vec[:n_expected])

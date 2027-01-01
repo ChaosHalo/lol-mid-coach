@@ -265,8 +265,8 @@ def evaluate_gank_risk(
         raw_prob *= 0.25
     rule_prob_pct = max(2.0, min(98.0, raw_prob * 100.0))
 
-    # Calibrate with Pro-Esports v2 Spatio-Temporal GBDT model (62% fusion, bounded ±25%,
-    # proven 0.7767 AUC / 3.1x lift on unseen pro matches; keeping enemy-JG-dead and pre-minions hard guardrails)
+    # Calibrate with Pro-Esports v3 XGBoost-GPU + LightGBM Spatio-Temporal Ensemble
+    # (75% Pro-ML + 25% tactical rules, preserving pre-115s and enemy-JG-dead hard safety guardrails)
     pro_ml = get_pro_ml_models()
     ejg_alive = bool(enemy_jg is not None and not enemy_jg.is_dead)
     if pro_ml.loaded and t >= 115.0 and ejg_alive:
@@ -279,10 +279,26 @@ def evaluate_gank_risk(
             hp_drop_5s=hp_drop_5s,
         )
         if ml_gank is not None:
-            delta = max(-25.0, min(25.0, (ml_gank - rule_prob_pct) * 0.62))
+            # Blend 75% Pro-ML ensemble with 25% domain rules (capped delta ±32% to preserve strong rule signals)
+            blended = 0.25 * rule_prob_pct + 0.75 * ml_gank
+            delta = max(-32.0, min(32.0, blended - rule_prob_pct))
             rule_prob_pct += delta
             if abs(delta) >= 5.0:
-                factors.append(f"职业赛时空GBDT模型校准被抓风险({int(ml_gank)}%)")
+                factors.append(f"职业赛双模型集成校准被抓风险({int(ml_gank)}%)")
+
+    # Enemy Fog-of-War Jungle Path & Arrival ETA Estimator
+    if enemy_jg is not None and not enemy_jg.is_dead and t >= 130.0:
+        jg_tr_eta = minimap.champions.get(enemy_jg.champ_id)
+        if jg_tr_eta is not None and not jg_tr_eta.visible and jg_tr_eta.last_seen_x is not None and jg_tr_eta.last_seen_y is not None:
+            miss_s = jg_tr_eta.missing_seconds(t)
+            dist_from_last = math.hypot(jg_tr_eta.last_seen_x - MID_CENTER[0], jg_tr_eta.last_seen_y - MID_CENTER[1])
+            eta_sec = max(0.0, (dist_from_last - 0.11) / MAP_SPEED_PER_SEC - miss_s)
+            eta_side = "上河道" if (jg_tr_eta.last_seen_x + jg_tr_eta.last_seen_y) < 1.0 else "下河道"
+            if 0.0 < eta_sec <= 14.0:
+                factors.append(f"野区路径推演：{enemy_jg.zh_name}预计约{int(math.ceil(eta_sec))}s可从{eta_side}抵达中路")
+            elif eta_sec <= 0.0 and miss_s <= 32.0:
+                phase_tag = "首轮刷野/河蟹窗" if 165.0 <= t <= 225.0 else ("二轮野区刷新窗" if 255.0 <= t <= 310.0 else "迷雾绕后窗")
+                factors.append(f"野区路径推演：{enemy_jg.zh_name}已进入{eta_side}{phase_tag}（可随时现身）")
 
     # Apply subtle matchup gank nuance when enemy Mid is alive
     if ally_mid and enemy_mid and not enemy_mid.is_dead and combined_ganker > 0.22:
