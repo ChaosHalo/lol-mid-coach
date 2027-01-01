@@ -198,7 +198,8 @@ class CoachCoordinator:
         enemy_jg = game_state.get_by_role(enemy_team, "JUNGLE")
         ejg_alive = bool(enemy_jg is not None and not enemy_jg.is_dead)
 
-        # Only apply live gank sensitivity offset after minions spawn, when enemy JG is alive, and Mid is NOT in fountain/dead
+        # Only apply live gank sensitivity offset after minions spawn, when enemy JG is alive,
+        # Mid is NOT in fountain/dead, AND enemy JG isn't already confirmed spotted far across the map!
         ally_mid_now = game_state.active_player()
         mid_tr_now = minimap_snap.champions.get(ally_mid_now.champ_id) if ally_mid_now else None
         fx_now, fy_now = (0.06, 0.94) if game_state.ally_team == "ORDER" else (0.94, 0.06)
@@ -212,12 +213,32 @@ class CoachCoordinator:
                 and ((mid_tr_now.x - fx_now) ** 2 + (mid_tr_now.y - fy_now) ** 2) ** 0.5 <= 0.14
             )
         )
+        ejg_tr_now = minimap_snap.champions.get(enemy_jg.champ_id) if enemy_jg else None
+        ejg_spotted_far_now = bool(
+            ejg_tr_now is not None
+            and (
+                (
+                    ejg_tr_now.visible
+                    and ejg_tr_now.x is not None
+                    and ejg_tr_now.y is not None
+                    and ((ejg_tr_now.x - 0.5) ** 2 + (ejg_tr_now.y - 0.5) ** 2) ** 0.5 >= 0.36
+                )
+                or (
+                    not ejg_tr_now.visible
+                    and ejg_tr_now.last_seen_x is not None
+                    and ejg_tr_now.last_seen_y is not None
+                    and ejg_tr_now.missing_seconds(game_state.game_time) <= 5.0
+                    and ((ejg_tr_now.last_seen_x - 0.5) ** 2 + (ejg_tr_now.last_seen_y - 0.5) ** 2) ** 0.5 >= 0.38
+                )
+            )
+        )
+        suppress_gank_bias = in_fountain_now or (ejg_spotted_far_now and gank.primary_threat is None)
         bf_gank_bias = (
             battlefield.gank_sensitivity_offset
-            if (game_state.game_time >= 115.0 and ejg_alive and not in_fountain_now)
+            if (game_state.game_time >= 115.0 and ejg_alive and not suppress_gank_bias)
             else 0.0
         )
-        total_g_bias = (0.0 if in_fountain_now else g_bias) + bf_gank_bias
+        total_g_bias = (0.0 if suppress_gank_bias else g_bias) + bf_gank_bias
         if total_g_bias != 0.0:
             gank.probability = round(max(2.0, min(98.0, gank.probability + total_g_bias)), 1)
             if gank.probability >= 75.0:
@@ -228,11 +249,13 @@ class CoachCoordinator:
                 gank.level = "MEDIUM"
             else:
                 gank.level = "LOW"
+            threat_vis_now = bool(ejg_tr_now and ejg_tr_now.visible and gank.primary_threat and enemy_jg and enemy_jg.zh_name in gank.primary_threat)
             gank.callout = build_gank_callout(
                 level=gank.level,
                 lean_label=gank.lean_label,
                 primary_threat=gank.primary_threat,
                 enemy_jg_name=enemy_jg.zh_name if enemy_jg else None,
+                threat_visible=threat_vis_now,
             )
 
         total_top_bias = top_bias + battlefield.roam_top_offset

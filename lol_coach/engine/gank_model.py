@@ -140,6 +140,25 @@ def _is_in_ally_fountain(
     return math.hypot(ally_mid_track.x - fx, ally_mid_track.y - fy) <= 0.14
 
 
+_ZONE_ZH = {
+    "TOP_LANE": "上路",
+    "BOT_LANE": "下路",
+    "MID_LANE": "中路",
+    "TOP_RIVER": "上河道",
+    "BOT_RIVER": "下河道",
+    "TOP_JG": "上半野区",
+    "BOT_JG": "下半野区",
+    "ALLY_BASE": "我方高地",
+    "ENEMY_BASE": "敌方高地",
+}
+
+
+def _zone_to_zh(zone: str, side: str = "CENTER") -> str:
+    if zone in _ZONE_ZH:
+        return _ZONE_ZH[zone]
+    return "上半区" if side == "TOP" else ("下半区" if side == "BOT" else "河道")
+
+
 def build_gank_callout(
     level: str,
     lean_label: str,
@@ -148,8 +167,14 @@ def build_gank_callout(
     enemy_sup_name: Optional[str] = None,
     jg_threat: float = 0.0,
     sup_threat: float = 0.0,
+    threat_visible: bool = False,
+    threat_zone_zh: str = "",
+    spotted_far_text: str = "",
 ) -> str:
     if level == "CRITICAL":
+        if threat_visible and primary_threat:
+            loc = f"在{threat_zone_zh}" if threat_zone_zh else "在中路附近"
+            return f"高危立刻后撤！{primary_threat}已{loc}露头，{lean_label}"
         if jg_threat >= 0.45 and sup_threat >= 0.35 and enemy_jg_name and enemy_sup_name:
             return f"高危立刻后撤！{enemy_jg_name}和{enemy_sup_name}均消失，{lean_label}"
         if primary_threat:
@@ -157,9 +182,16 @@ def build_gank_callout(
         return f"高危立刻后撤！敌方多人消失，{lean_label}"
     if level == "HIGH":
         who = primary_threat or "敌方野辅"
-        return f"注意防抓，{who}动向不明，先控线并{lean_label}"
+        if threat_visible:
+            loc = f"在{threat_zone_zh}" if threat_zone_zh else "在中路附近"
+            return f"注意防抓！{who}已{loc}露头，立刻控线并{lean_label}"
+        return f"注意防抓，{who}在迷雾中动向不明，先控线并{lean_label}"
     if level == "MEDIUM":
+        if spotted_far_text:
+            return f"{spotted_far_text}，留意边路/辅助动向并{lean_label}"
         return f"中等被抓风险，保持警惕并{lean_label}"
+    if spotted_far_text:
+        return f"{spotted_far_text}，当前中路安全，可放心推线压制"
     return "当前相对安全，可按节奏处理兵线或游走"
 
 
@@ -205,7 +237,38 @@ def evaluate_gank_risk(
     jg_threat, jg_side, jg_reason = _evaluate_single_ganker(enemy_jg, enemy_jg_track, t, is_support=False)
     sup_threat, sup_side, sup_reason = _evaluate_single_ganker(enemy_sup, enemy_sup_track, t, is_support=True)
 
-    if jg_reason:
+    # Hard physical check: is Enemy JG CURRENTLY SPOTTED FAR AWAY (or just spotted far <= 5s ago, preventing CV flicker)?
+    ejg_confirmed_far = False
+    spotted_far_text = ""
+    if enemy_jg is not None and not enemy_jg.is_dead and enemy_jg_track is not None:
+        if enemy_jg_track.visible and enemy_jg_track.x is not None and enemy_jg_track.y is not None:
+            d_now = math.hypot(enemy_jg_track.x - MID_CENTER[0], enemy_jg_track.y - MID_CENTER[1])
+            closing = (
+                enemy_jg_track.vx * (MID_CENTER[0] - enemy_jg_track.x)
+                + enemy_jg_track.vy * (MID_CENTER[1] - enemy_jg_track.y)
+            ) / max(d_now, 0.02)
+            if d_now >= 0.36 and closing < 0.015:
+                ejg_confirmed_far = True
+                z_zh = _zone_to_zh(enemy_jg_track.zone, _side_of_mid(enemy_jg_track.x, enemy_jg_track.y))
+                spotted_far_text = f"敌方打野{enemy_jg.zh_name}已在{z_zh}露头"
+                jg_threat = min(jg_threat, 0.05)
+                jg_reason = None
+        elif (
+            enemy_jg_track.last_seen_x is not None
+            and enemy_jg_track.last_seen_y is not None
+            and enemy_jg_track.missing_seconds(t) <= 5.0
+        ):
+            d_last = math.hypot(enemy_jg_track.last_seen_x - MID_CENTER[0], enemy_jg_track.last_seen_y - MID_CENTER[1])
+            if d_last >= 0.38:
+                ejg_confirmed_far = True
+                z_zh = _zone_to_zh(enemy_jg_track.zone, _side_of_mid(enemy_jg_track.last_seen_x, enemy_jg_track.last_seen_y))
+                spotted_far_text = f"敌方打野{enemy_jg.zh_name}刚在{z_zh}露头"
+                jg_threat = min(jg_threat, 0.07)
+                jg_reason = None
+
+    if spotted_far_text:
+        factors.append(f"{spotted_far_text}（距中路远），短时间无打野抓中风险")
+    elif jg_reason:
         factors.append(jg_reason)
     if sup_reason:
         factors.append(sup_reason)
@@ -312,10 +375,12 @@ def evaluate_gank_risk(
     rule_prob_pct = max(2.0, min(98.0, raw_prob * 100.0))
 
     # Calibrate with Pro-Esports v3 XGBoost-GPU + LightGBM Spatio-Temporal Ensemble
-    # (75% Pro-ML + 25% tactical rules, preserving pre-115s and enemy-JG-dead hard safety guardrails)
+    # Hard physical guardrails:
+    # - Never run ML gank inflation pre-1:55, when enemy JG is dead, or when enemy JG is CONFIRMED FAR AWAY (e.g. showing Top/Bot/Base)
+    #   and enemy Support is not actively threatening Mid!
     pro_ml = get_pro_ml_models()
     ejg_alive = bool(enemy_jg is not None and not enemy_jg.is_dead)
-    if pro_ml.loaded and t >= 115.0 and ejg_alive:
+    if pro_ml.loaded and t >= 115.0 and ejg_alive and not (ejg_confirmed_far and sup_threat < 0.35):
         ml_gank = pro_ml.predict_gank_probability(
             game_state,
             minimap,
@@ -333,24 +398,35 @@ def evaluate_gank_risk(
                 factors.append(f"职业赛双模型集成校准被抓风险({int(ml_gank)}%)")
 
     # Enemy Fog-of-War Jungle Path & Arrival ETA Estimator
-    if enemy_jg is not None and not enemy_jg.is_dead and t >= 130.0:
+    # Skip scary ETA if enemy JG is confirmed far away or last seen inside Enemy Base (recalling/respawning)!
+    if enemy_jg is not None and not enemy_jg.is_dead and not ejg_confirmed_far and t >= 130.0:
         jg_tr_eta = minimap.champions.get(enemy_jg.champ_id)
-        if jg_tr_eta is not None and not jg_tr_eta.visible and jg_tr_eta.last_seen_x is not None and jg_tr_eta.last_seen_y is not None:
+        if (
+            jg_tr_eta is not None
+            and not jg_tr_eta.visible
+            and jg_tr_eta.zone != "ENEMY_BASE"
+            and jg_tr_eta.last_seen_x is not None
+            and jg_tr_eta.last_seen_y is not None
+        ):
             miss_s = jg_tr_eta.missing_seconds(t)
             dist_from_last = math.hypot(jg_tr_eta.last_seen_x - MID_CENTER[0], jg_tr_eta.last_seen_y - MID_CENTER[1])
             eta_sec = max(0.0, (dist_from_last - 0.11) / MAP_SPEED_PER_SEC - miss_s)
-            eta_side = "上河道" if (jg_tr_eta.last_seen_x + jg_tr_eta.last_seen_y) < 1.0 else "下河道"
+            eta_side = _zone_to_zh(jg_tr_eta.zone, _side_of_mid(jg_tr_eta.last_seen_x, jg_tr_eta.last_seen_y))
             if 0.0 < eta_sec <= 14.0:
                 factors.append(f"野区路径推演：{enemy_jg.zh_name}预计约{int(math.ceil(eta_sec))}s可从{eta_side}抵达中路")
             elif eta_sec <= 0.0 and miss_s <= 32.0:
                 phase_tag = "首轮刷野/河蟹窗" if 165.0 <= t <= 225.0 else ("二轮野区刷新窗" if 255.0 <= t <= 310.0 else "迷雾绕后窗")
                 factors.append(f"野区路径推演：{enemy_jg.zh_name}已进入{eta_side}{phase_tag}（可随时现身）")
 
-    # Apply subtle matchup gank nuance when enemy Mid is alive
-    if ally_mid and enemy_mid and not enemy_mid.is_dead and combined_ganker > 0.22:
+    # Apply subtle matchup gank nuance when enemy Mid is alive and gankers aren't confirmed far
+    if ally_mid and enemy_mid and not enemy_mid.is_dead and combined_ganker > 0.22 and not ejg_confirmed_far:
         mg = get_matchup_guide(ally_mid.champ_id, enemy_mid.champ_id)
         if mg is not None and abs(mg.gank_risk_bias) >= 2.0:
             rule_prob_pct += mg.gank_risk_bias * 0.5
+
+    # Hard ceiling when enemy JG is confirmed far away and Support isn't threatening Mid: NEVER show MEDIUM/HIGH false alarm!
+    if ejg_confirmed_far and sup_threat < 0.35:
+        rule_prob_pct = min(rule_prob_pct, 22.0)
 
     prob_pct = round(max(2.0, min(98.0, rule_prob_pct)), 1)
 
@@ -392,12 +468,20 @@ def evaluate_gank_risk(
         lean_label = "站中线偏有视野一侧"
 
     primary_threat: Optional[str] = None
-    if jg_threat >= sup_threat and jg_threat >= 0.25 and enemy_jg:
+    threat_visible = False
+    threat_zone_zh = ""
+    if (not ejg_confirmed_far) and jg_threat >= sup_threat and jg_threat >= 0.25 and enemy_jg:
         primary_threat = f"敌方打野 {enemy_jg.zh_name}"
+        if enemy_jg_track and enemy_jg_track.visible:
+            threat_visible = True
+            threat_zone_zh = _zone_to_zh(enemy_jg_track.zone, jg_side)
     elif sup_threat >= 0.25 and enemy_sup:
         primary_threat = f"敌方辅助 {enemy_sup.zh_name}"
+        if enemy_sup_track and enemy_sup_track.visible:
+            threat_visible = True
+            threat_zone_zh = _zone_to_zh(enemy_sup_track.zone, sup_side)
 
-    # Short voice-friendly callout (always synchronized with final level)
+    # Short voice-friendly callout (always synchronized with final level and actual visible/fog state)
     callout = build_gank_callout(
         level=level,
         lean_label=lean_label,
@@ -406,6 +490,9 @@ def evaluate_gank_risk(
         enemy_sup_name=enemy_sup.zh_name if enemy_sup else None,
         jg_threat=jg_threat,
         sup_threat=sup_threat,
+        threat_visible=threat_visible,
+        threat_zone_zh=threat_zone_zh,
+        spotted_far_text=spotted_far_text,
     )
 
     return GankAssessment(

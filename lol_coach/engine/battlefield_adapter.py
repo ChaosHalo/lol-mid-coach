@@ -136,7 +136,8 @@ class BattlefieldAdapter:
         fed_enemy_score = 0.0
         for e in enemies:
             kda_net = e.kills - e.deaths
-            if kda_net >= 3 or (e.kills >= 4 and e.completed_items >= 1):
+            # Never flag a negative-KDA player (e.g. 6/7 at 26 min) as a "fed threat"!
+            if kda_net >= 3 or (e.kills >= 5 and kda_net >= 2 and e.kills >= max(1, e.deaths) * 1.6 and e.completed_items >= 2):
                 sc = kda_net * 2.0 + e.completed_items * 3.0 + e.level * 0.4
                 if sc > fed_enemy_score:
                     fed_enemy_score = sc

@@ -118,3 +118,72 @@ def test_dead_enemy_jg_drops_risk() -> None:
     )
     res = evaluate_gank_risk(gs, mm)
     assert res.level == "LOW"
+
+
+def test_spotted_far_enemy_jg_stays_low_even_without_flash_or_brief_flicker() -> None:
+    # Even when immobile Viktor has NO Flash and is pushed deep, LeeSin visible Top Lane MUST stay LOW!
+    gs = _base_game(game_time=420.0, ally_mid_cid="Viktor", has_flash=False)
+    mm_vis_top = MinimapSnapshot(
+        game_time=420.0,
+        champions={
+            "Viktor": TrackedChampion("Viktor", "维克托", "ORDER", "MIDDLE", visible=True, x=0.62, y=0.38),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=True, x=0.14, y=0.16, zone="TOP_LANE"),
+            "Nautilus": TrackedChampion("Nautilus", "泰坦", "CHAOS", "UTILITY", visible=True, x=0.84, y=0.86, zone="BOT_LANE"),
+        },
+        waves=LaneWavePositions(mid=0.70),
+    )
+    res_vis = evaluate_gank_risk(gs, mm_vis_top)
+    assert res_vis.level == "LOW"
+    assert res_vis.probability <= 22.0
+    assert res_vis.primary_threat is None
+    assert any("已在上路露头" in f for f in res_vis.factors)
+    assert "露头" in res_vis.callout
+
+    # Brief 3s CV flicker after being spotted in Enemy Base MUST NOT spike or say '预计8s从下河道抵达'!
+    mm_flicker = MinimapSnapshot(
+        game_time=423.0,
+        champions={
+            "Viktor": TrackedChampion("Viktor", "维克托", "ORDER", "MIDDLE", visible=True, x=0.60, y=0.40),
+            "LeeSin": TrackedChampion(
+                "LeeSin", "盲僧", "CHAOS", "JUNGLE",
+                visible=False, last_seen_x=0.84, last_seen_y=0.18, last_seen_time=420.0, zone="ENEMY_BASE",
+            ),
+            "Nautilus": TrackedChampion("Nautilus", "泰坦", "CHAOS", "UTILITY", visible=True, x=0.84, y=0.86, zone="BOT_LANE"),
+        },
+        waves=LaneWavePositions(mid=0.65),
+    )
+    res_fl = evaluate_gank_risk(_base_game(423.0, "Viktor", has_flash=False), mm_flicker)
+    assert res_fl.level == "LOW"
+    assert res_fl.probability <= 22.0
+    assert not any("预计" in f for f in res_fl.factors)
+
+
+def test_visible_enemy_jg_near_mid_says_spotted_not_unknown() -> None:
+    gs = _base_game(game_time=300.0, ally_mid_cid="Viktor", has_flash=True)
+    mm_near = MinimapSnapshot(
+        game_time=300.0,
+        champions={
+            "Viktor": TrackedChampion("Viktor", "维克托", "ORDER", "MIDDLE", visible=True, x=0.55, y=0.45),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=True, x=0.44, y=0.36, zone="TOP_RIVER"),
+            "Nautilus": TrackedChampion("Nautilus", "泰坦", "CHAOS", "UTILITY", visible=True, x=0.84, y=0.86, zone="BOT_LANE"),
+        },
+        waves=LaneWavePositions(mid=0.58),
+    )
+    res = evaluate_gank_risk(gs, mm_near)
+    assert res.level in ("HIGH", "CRITICAL")
+    assert "露头" in res.callout
+    assert "动向不明" not in res.callout
+
+
+def test_negative_kda_enemy_jg_not_flagged_as_fed_threat() -> None:
+    from lol_coach.engine.battlefield_adapter import BattlefieldAdapter
+    from lol_coach.models import TabScoreboardSnapshot, WaveClockState
+
+    gs = _base_game(game_time=1560.0, ally_mid_cid="Pantheon")
+    ejg = gs.get_by_role("CHAOS", "JUNGLE")
+    assert ejg is not None
+    ejg.kills, ejg.deaths, ejg.completed_items = 6, 7, 2
+    wc = WaveClockState(1560.0, 48, False, False, 10.0, 15.0, "LATE_GAME")
+    sb = TabScoreboardSnapshot(game_time=1560.0, lane_diffs={"MIDDLE": 5.0}, team_power_diff=6.0)
+    bf = BattlefieldAdapter().evaluate(gs, wc, win_probability=60.0, scoreboard=sb)
+    assert bf.fed_enemy_label == ""
