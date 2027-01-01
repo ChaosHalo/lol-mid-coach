@@ -5,6 +5,7 @@ from typing import List, Optional, Tuple
 
 from lol_coach.data.champions import get_champion_profile
 from lol_coach.data.matchups import get_matchup_guide
+from lol_coach.engine.evolution import get_adaptive_params
 from lol_coach.engine.pro_ml_model import get_pro_ml_models
 from lol_coach.models import (
     GankAssessment,
@@ -379,6 +380,7 @@ def evaluate_gank_risk(
     # - Never run ML gank inflation pre-1:55, when enemy JG is dead, or when enemy JG is CONFIRMED FAR AWAY (e.g. showing Top/Bot/Base)
     #   and enemy Support is not actively threatening Mid!
     pro_ml = get_pro_ml_models()
+    ap_cfg = get_adaptive_params()
     ejg_alive = bool(enemy_jg is not None and not enemy_jg.is_dead)
     if pro_ml.loaded and t >= 115.0 and ejg_alive and not (ejg_confirmed_far and sup_threat < 0.35):
         ml_gank = pro_ml.predict_gank_probability(
@@ -390,9 +392,10 @@ def evaluate_gank_risk(
             hp_drop_5s=hp_drop_5s,
         )
         if ml_gank is not None:
-            # Blend 75% Pro-ML ensemble with 25% domain rules (capped delta ±32% to preserve strong rule signals)
-            blended = 0.25 * rule_prob_pct + 0.75 * ml_gank
-            delta = max(-32.0, min(32.0, blended - rule_prob_pct))
+            w_ml = float(ap_cfg.gank_ml_weight)
+            cap = float(ap_cfg.gank_ml_delta_cap)
+            blended = (1.0 - w_ml) * rule_prob_pct + w_ml * ml_gank
+            delta = max(-cap, min(cap, blended - rule_prob_pct))
             rule_prob_pct += delta
             if abs(delta) >= 5.0:
                 factors.append(f"职业赛双模型集成校准被抓风险({int(ml_gank)}%)")
@@ -430,9 +433,9 @@ def evaluate_gank_risk(
 
     prob_pct = round(max(2.0, min(98.0, rule_prob_pct)), 1)
 
-    if prob_pct >= 75.0:
+    if prob_pct >= float(ap_cfg.gank_critical_threshold):
         level = "CRITICAL"
-    elif prob_pct >= 55.0:
+    elif prob_pct >= float(ap_cfg.gank_high_threshold):
         level = "HIGH"
     elif prob_pct >= 32.0:
         level = "MEDIUM"

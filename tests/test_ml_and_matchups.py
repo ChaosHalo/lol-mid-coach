@@ -345,3 +345,128 @@ def test_auto_calibrate_proportional_mismatch_and_visual_frame_detector() -> Non
     assert abs(roi.left - (1680 + 500 + 12)) <= 8
     assert abs(roi.top - (800 + 266 + 12)) <= 8
     assert abs(roi.width - 340) <= 14
+
+
+def test_evolution_adaptive_params_bounds_and_fitness_scorecard(tmp_path) -> None:
+    from lol_coach.engine.evolution import AdaptiveParams, PARAM_BOUNDS, compute_evolution_fitness
+
+    # 1) Safety clamping prevents extreme drift
+    p_file = tmp_path / "adaptive_params.json"
+    bad = AdaptiveParams(
+        generation=3,
+        gank_ml_weight=9.9,
+        gank_ml_delta_cap=2.0,
+        gank_high_threshold=62.0,
+        gank_critical_threshold=65.0,
+        roam_ml_weight=-1.0,
+        roam_base_threshold=99.0,
+    )
+    bad.save(p_file)
+    reloaded = AdaptiveParams.load(p_file)
+    assert reloaded.generation == 3
+    assert reloaded.gank_ml_weight == PARAM_BOUNDS["gank_ml_weight"][1]
+    assert reloaded.gank_ml_delta_cap == PARAM_BOUNDS["gank_ml_delta_cap"][0]
+    assert reloaded.roam_ml_weight == PARAM_BOUNDS["roam_ml_weight"][0]
+    assert reloaded.roam_base_threshold == PARAM_BOUNDS["roam_base_threshold"][1]
+    assert reloaded.gank_critical_threshold >= reloaded.gank_high_threshold + 12.0
+
+    # 2) North-Star 100-pt fitness monotonicity & safety penalty
+    base = compute_evolution_fitness(
+        gank_auc=0.7484, gank_top15_lift=2.87,
+        roam_auc=0.7444, roam_top15_lift=2.92,
+        win_auc=0.8428, win_brier=0.1610,
+    )
+    better = compute_evolution_fitness(
+        gank_auc=0.7680, gank_top15_lift=3.02,
+        roam_auc=0.7650, roam_top15_lift=3.06,
+        win_auc=0.8480, win_brier=0.1590,
+    )
+    unsafe = compute_evolution_fitness(
+        gank_auc=0.7680, gank_top15_lift=3.02,
+        roam_auc=0.7650, roam_top15_lift=3.06,
+        win_auc=0.8480, win_brier=0.1590,
+        safety_violation_rate=0.05,
+    )
+    assert 60.0 < base["total_score"] < better["total_score"] <= 100.0
+    assert unsafe["total_score"] < better["total_score"]
+
+
+def test_experience_recorder_delayed_labels_failure_book_and_game_end(tmp_path) -> None:
+    from lol_coach.capture.live_api import LiveClientAPIClient
+    from lol_coach.engine.evolution import MatchExperienceRecorder
+    from lol_coach.models import GankAssessment, MinimapSnapshot, RoamOpportunity, TrackedChampion, WaveDecision
+
+    rec = MatchExperienceRecorder(data_dir=tmp_path)
+
+    def _make_gs(t: float, mid_deaths: int = 0, top_enemy_deaths: int = 0, game_end_res: str = ""):
+        events = []
+        if game_end_res:
+            events.append({"EventID": 99, "EventName": "GameEnd", "EventTime": t, "Result": game_end_res})
+        payload = {
+            "activePlayer": {
+                "summonerName": "ChaosHalo#38341",
+                "level": 6,
+                "currentGold": 900.0,
+                "championStats": {"currentHealth": 800.0, "maxHealth": 1000.0, "resourceValue": 300.0, "resourceMax": 400.0},
+            },
+            "allPlayers": [
+                {"summonerName": "ChaosHalo#38341", "championName": "Kled", "team": "ORDER", "position": "MIDDLE", "level": 6, "isDead": False, "scores": {"kills": 1, "deaths": mid_deaths, "assists": 0, "creepScore": 50}, "summonerSpells": {"summonerSpellOne": {"displayName": "Flash"}}},
+                {"summonerName": "EnemyTop", "championName": "Darius", "team": "CHAOS", "position": "TOP", "level": 6, "isDead": False, "scores": {"kills": 0, "deaths": top_enemy_deaths, "assists": 0, "creepScore": 45}},
+                {"summonerName": "EnemyJG", "championName": "LeeSin", "team": "CHAOS", "position": "JUNGLE", "level": 6, "isDead": False, "scores": {"kills": 0, "deaths": 0, "assists": 0, "creepScore": 40}},
+            ],
+            "events": {"Events": events},
+            "gameData": {"gameTime": t},
+        }
+        return LiveClientAPIClient.parse_allgamedata(payload)
+
+    mm_normal = MinimapSnapshot(
+        game_time=200.0,
+        champions={
+            "Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=False, last_seen_x=0.35, last_seen_y=0.35, last_seen_time=190.0),
+        },
+    )
+    gank_low = GankAssessment(probability=22.0, level="LOW", lean_side="CENTER", lean_label="中线", primary_threat=None)
+    wave_push = WaveDecision(action="FAST_PUSH", label="快推", urgency="MEDIUM", wave_number=5, is_cannon_wave=False, callout="快推")
+    roam_top = RoamOpportunity(lane="TOP", lane_zh="上路", score=74.0, recommended=True, enemy_overextended=True, ally_jg_nearby=True)
+    roam_bot = RoamOpportunity(lane="BOT", lane_zh="下路", score=30.0, recommended=False, enemy_overextended=False, ally_jg_nearby=False)
+
+    # Tick 1 at t=200s -> enqueues 1 gank, 2 roam, 1 win sample
+    rec.observe_tick(
+        _make_gs(200.0), mm_normal, gank_low, wave_push, roam_top, roam_bot,
+        gank_features=[0.1] * 24, gank_ml_score=25.0,
+        roam_top_features=[0.2] * 25, roam_top_ml=75.0,
+        roam_bot_features=[0.3] * 25, roam_bot_ml=28.0,
+        win_features=[0.4] * 18,
+    )
+
+    # Tick 2 at t=212s -> Mid dies with low prior gank warning + enemy Top dies -> resolves gank(y=1), roam_top(y=1), AND logs missed_gank failure!
+    mm_ganked = MinimapSnapshot(
+        game_time=212.0,
+        champions={
+            "Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50),
+            "LeeSin": TrackedChampion("LeeSin", "盲僧", "CHAOS", "JUNGLE", visible=True, x=0.47, y=0.46),
+        },
+    )
+    rec.observe_tick(_make_gs(212.0, mid_deaths=1, top_enemy_deaths=1), mm_ganked, gank_low, wave_push, roam_top, roam_bot)
+
+    # Match ends with Victory -> flushes WinProb buffer with y=1
+    flushed = rec.finalize_match(_make_gs(900.0, mid_deaths=1, top_enemy_deaths=1, game_end_res="Win"))
+    assert flushed == 1
+
+    summary = rec.get_summary()
+    assert summary["personal_samples"]["gank"] >= 1
+    assert summary["personal_samples"]["roam"] >= 1
+    assert summary["personal_samples"]["win"] == 1
+    assert summary["personal_samples"]["matches"] == 1
+    assert any(f["category"] == "missed_gank" for f in summary["recent_failures"])
+
+
+def test_config_evolution_backward_compatible(tmp_path) -> None:
+    from lol_coach.config import AppConfig
+
+    cfg_path = tmp_path / "legacy_config.json"
+    cfg_path.write_text('{"capture": {"fps": 8.0}}', encoding="utf-8")
+    cfg = AppConfig.load(cfg_path)
+    assert cfg.evolution.auto_evolve_after_match is True
+    assert cfg.evolution.min_match_sec == 180.0

@@ -70,10 +70,13 @@ class _CompactGBDT:
         return _sigmoid(score)
 
     def predict_proba(self, feat_vec: Sequence[float]) -> float:
-        tree_prob = self._eval_forest(self.trees, self.init_score, self.learning_rate, self.strict_lt, feat_vec)
-        if self.lgb_weight > 0.0 and self.lgb_trees:
-            lgb_prob = self._eval_forest(self.lgb_trees, self.lgb_init_score, 1.0, False, feat_vec)
-            tree_prob = (1.0 - self.lgb_weight) * tree_prob + self.lgb_weight * lgb_prob
+        if self.lgb_weight >= 1.0 and self.lgb_trees:
+            tree_prob = self._eval_forest(self.lgb_trees, self.lgb_init_score, 1.0, False, feat_vec)
+        else:
+            tree_prob = self._eval_forest(self.trees, self.init_score, self.learning_rate, self.strict_lt, feat_vec)
+            if self.lgb_weight > 0.0 and self.lgb_trees:
+                lgb_prob = self._eval_forest(self.lgb_trees, self.lgb_init_score, 1.0, False, feat_vec)
+                tree_prob = (1.0 - self.lgb_weight) * tree_prob + self.lgb_weight * lgb_prob
         if self.linear_weight > 0.0 and len(self.linear_coef) == len(feat_vec):
             lin_logit = self.linear_bias + sum(w * x for w, x in zip(self.linear_coef, feat_vec))
             lin_prob = _sigmoid(lin_logit)
@@ -93,6 +96,12 @@ class ProEsportsMLModels:
         self.win_prob_model: Optional[_CompactGBDT] = None
         self.gank_model: Optional[_CompactGBDT] = None
         self.roam_model: Optional[_CompactGBDT] = None
+        # Last evaluated feature vectors & raw scores (zero-overhead hook for live experience recording)
+        self.last_win_vec: Optional[List[float]] = None
+        self.last_gank_vec: Optional[List[float]] = None
+        self.last_gank_score: Optional[float] = None
+        self.last_roam_vecs: Dict[str, List[float]] = {}
+        self.last_roam_scores: Dict[str, float] = {}
         self._load()
 
     def _load(self) -> None:
@@ -187,6 +196,7 @@ class ProEsportsMLModels:
             gold_per_sqrt_t,
         ]
         n_expected = len(self.win_prob_model.features) or len(vec)
+        self.last_win_vec = list(vec)
         p = self.win_prob_model.predict_proba(vec[:n_expected])
         return round(max(1.0, min(99.0, p * 100.0)), 1)
 
@@ -293,10 +303,13 @@ class ProEsportsMLModels:
             float(emid_prof.cc_setup),
         ]
         n_expected = len(self.gank_model.features) or len(vec)
+        self.last_gank_vec = list(vec)
         p = self.gank_model.predict_proba(vec[:n_expected])
         # Convert 25s raw pro-match gank probability (base rate ~9%) into calibrated 0-100 risk index
         risk_idx = (1.0 - math.pow(max(0.0, 1.0 - p), 3.2)) * 100.0
-        return round(max(1.0, min(98.0, risk_idx)), 1)
+        out_val = round(max(1.0, min(98.0, risk_idx)), 1)
+        self.last_gank_score = out_val
+        return out_val
 
     def predict_roam_success(
         self,
@@ -466,10 +479,13 @@ class ProEsportsMLModels:
             float(enemy_lane_mob),
         ]
         n_expected = len(self.roam_model.features) or len(vec)
+        self.last_roam_vecs[lane] = list(vec)
         p = self.roam_model.predict_proba(vec[:n_expected])
         # Convert 35s raw pro-match roam-kill probability (base rate ~5.4%) into calibrated 0-100 opportunity score
         roam_idx = (1.0 - math.pow(max(0.0, 1.0 - p), 5.0)) * 100.0
-        return round(max(1.0, min(99.0, roam_idx)), 1)
+        out_val = round(max(1.0, min(99.0, roam_idx)), 1)
+        self.last_roam_scores[lane] = out_val
+        return out_val
 
 
 _SINGLETON: Optional[ProEsportsMLModels] = None

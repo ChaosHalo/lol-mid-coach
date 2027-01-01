@@ -12,6 +12,7 @@ from lol_coach.config import AppConfig
 from lol_coach.data.matchups import get_matchup_guide
 from lol_coach.engine.accuracy_auditor import LiveAccuracyAuditor
 from lol_coach.engine.battlefield_adapter import BattlefieldAdapter
+from lol_coach.engine.evolution import MatchExperienceRecorder, get_adaptive_params
 from lol_coach.engine.flash_tracker import ROLE_ORDER, ROLE_ZH, EnemyFlashTracker
 from lol_coach.engine.gank_model import build_gank_callout, evaluate_gank_risk
 from lol_coach.engine.pro_ml_model import get_pro_ml_models
@@ -109,6 +110,7 @@ class CoachCoordinator:
         self.guide_stabilizer = TacticalGuideStabilizer()
         self.accuracy_auditor = LiveAccuracyAuditor()
         self.battlefield_adapter = BattlefieldAdapter()
+        self.experience_recorder = MatchExperienceRecorder()
         self._last_audit_snap = None
         self._alerts_log: Deque[Dict[str, Any]] = deque(maxlen=25)
         self._last_gank_level: str = "LOW"
@@ -127,6 +129,7 @@ class CoachCoordinator:
         self.guide_stabilizer.reset()
         self.accuracy_auditor.reset()
         self.battlefield_adapter.reset()
+        self.experience_recorder.reset_match()
         self._last_audit_snap = None
         if self.dual_brain is not None:
             self.dual_brain.reset_match()
@@ -240,10 +243,11 @@ class CoachCoordinator:
         )
         total_g_bias = (0.0 if suppress_gank_bias else g_bias) + bf_gank_bias
         if total_g_bias != 0.0:
+            ap_evo = get_adaptive_params()
             gank.probability = round(max(2.0, min(98.0, gank.probability + total_g_bias)), 1)
-            if gank.probability >= 75.0:
+            if gank.probability >= ap_evo.gank_critical_threshold:
                 gank.level = "CRITICAL"
-            elif gank.probability >= 55.0:
+            elif gank.probability >= ap_evo.gank_high_threshold:
                 gank.level = "HIGH"
             elif gank.probability >= 32.0:
                 gank.level = "MEDIUM"
@@ -354,6 +358,25 @@ class CoachCoordinator:
             ai_advice=ai_advice,
         )
         self._last_audit_snap = audit_snap
+
+        # Silently record delayed-ground-truth SoloQ experiences & failure cases for self-evolution
+        self.experience_recorder.observe_tick(
+            game_state=game_state,
+            minimap=minimap_snap,
+            gank=gank,
+            wave=wave_decision,
+            roam_top=roam_top,
+            roam_bot=roam_bot,
+            guide=guide,
+            hud=hud_snap,
+            gank_features=pro_ml.last_gank_vec,
+            gank_ml_score=pro_ml.last_gank_score,
+            roam_top_features=pro_ml.last_roam_vecs.get("TOP"),
+            roam_top_ml=pro_ml.last_roam_scores.get("TOP"),
+            roam_bot_features=pro_ml.last_roam_vecs.get("BOT"),
+            roam_bot_ml=pro_ml.last_roam_scores.get("BOT"),
+            win_features=pro_ml.last_win_vec,
+        )
 
         snapshot = CoachSnapshot(
             timestamp=time.time(),

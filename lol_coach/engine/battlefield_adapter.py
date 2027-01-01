@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import deque
 from typing import Deque, Dict, List, Optional, Tuple
 
+from lol_coach.engine.evolution import get_adaptive_params
 from lol_coach.models import (
     AccuracyAuditSnapshot,
     BattlefieldState,
@@ -192,11 +193,11 @@ class BattlefieldAdapter:
         if regime != raw_regime:
             reason = f"维持{regime_zh}策略防抖中"
 
-        # 4) Dynamic Fast-Brain Parameter Offsets
+        # 4) Dynamic Fast-Brain Parameter Offsets (anchored to evolved AdaptiveParams baseline)
         gank_offset = 0.0
         roam_top_offset = 0.0
         roam_bot_offset = 0.0
-        roam_threshold = 66.0
+        roam_threshold = float(get_adaptive_params().roam_base_threshold)
         wave_bias = "NEUTRAL"
         adjustments: List[str] = []
 
@@ -213,12 +214,12 @@ class BattlefieldAdapter:
             wave_bias = "PUSH_TEMPO"
             roam_threshold -= 4.5
             gank_offset -= 2.0
-            adjustments.append("顺风滚雪球：抓边推荐门槛放宽至61.5分，优先推线辐射边路")
+            adjustments.append(f"顺风滚雪球：抓边推荐门槛放宽至{roam_threshold:.1f}分，优先推线辐射边路")
         elif regime == "DEFEND_COMEBACK":
             wave_bias = "SAFE_CONTROL"
             gank_offset += 8.0
             roam_threshold += 6.0
-            adjustments.append("逆风止损：防抓灵敏度 +8%，抓边门槛收紧至72分拒绝冒险送头")
+            adjustments.append(f"逆风止损：防抓灵敏度 +8%，抓边门槛收紧至{roam_threshold:.0f}分拒绝冒险送头")
         elif regime == "CHAOS_SKIRMISH":
             gank_offset += 5.0
             roam_threshold -= 2.0

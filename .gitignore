@@ -13,3 +13,6 @@ app.bak/
 .just_updated
 secrets.local.json
 data/live_calibration.json
+data/experience_log.jsonl
+data/failure_cases.json
+data/evolution_history.json

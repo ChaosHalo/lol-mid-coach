@@ -4,6 +4,7 @@ import math
 from typing import List, Optional, Tuple
 
 from lol_coach.data.champions import get_champion_profile
+from lol_coach.engine.evolution import get_adaptive_params
 from lol_coach.engine.pro_ml_model import get_pro_ml_models
 from lol_coach.models import (
     EnemyFlashTimer,
@@ -262,8 +263,9 @@ def _evaluate_lane(
         score += 8.0
 
     # Calibrate with Pro-Esports v3 XGBoost-GPU + LightGBM Spatial+Kit Roam Ensemble
-    # (72% Pro-ML + 28% domain rules, capped delta ±32 pts to keep Kled/Galio/Pantheon ult & safety guardrails)
+    # (Adaptive fusion weight & delta cap optimized by self-evolution engine, keeping all hard guardrails!)
     pro_ml = get_pro_ml_models()
+    ap_cfg = get_adaptive_params()
     if pro_ml.loaded and game_state.game_time >= 180.0:
         ml_roam = pro_ml.predict_roam_success(
             lane=lane,
@@ -276,8 +278,10 @@ def _evaluate_lane(
             enemy_flashes=enemy_flashes,
         )
         if ml_roam is not None:
-            blended = 0.28 * score + 0.72 * ml_roam
-            delta = max(-32.0, min(32.0, blended - score))
+            w_ml = float(ap_cfg.roam_ml_weight)
+            cap = float(ap_cfg.roam_ml_delta_cap)
+            blended = (1.0 - w_ml) * score + w_ml * ml_roam
+            delta = max(-cap, min(cap, blended - score))
             score += delta
 
     final_score = round(max(0.0, min(100.0, score)), 1)

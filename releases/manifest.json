@@ -1,11 +1,11 @@
 {
-  "version": "1.2.3",
+  "version": "1.3.0",
   "min_runtime_version": 1,
   "published_at": "2027-01-01",
-  "changelog": "v1.2.3: 修复敌方打野已在远处现身时仍误报提防的问题：1) 新增敌方打野远处露头硬护栏（当前或5秒内在边路/对半区/高地露头且敌辅未抓中时，跳过ML与态势偏置抬高，封顶LOW<=22%并明确提示「敌方打野已在上/下路露头，中路安全」）；2) 敌方打野在中路河道近距离露头时改为明确提示「已在某河道露头」，不再错说「动向不明」；3) 修复敌方高地被误标为下河道ETA、以及后期负战绩(如6/7)打野被误判为肥点叠加+5%防抓偏置的问题。",
-  "zip_filename": "update_v1.2.3.zip",
-  "zip_size": 258995,
-  "sha256": "3c1915131738bece5bb24be945bec5fc54133f997e0d8c61077ab43fd37e143d",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v1.2.3.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v1.2.3/LoL-Mid-Coach-v1.2.3-Portable.zip"
+  "changelog": "v1.3.0 闭环自进化引擎：100分北极星适应度目标+赛后自动收集SoloQ实战样本与错题本+RTX4070/LightGBM向量化自进化+严格68单测只进不退影子门禁+网页进化中心面板；实机首轮进化Gen2综合分83.66->86.38(+2.72)，防抓AUC 0.7561/抓边AUC 0.7514。",
+  "zip_filename": "update_v1.3.0.zip",
+  "zip_size": 365174,
+  "sha256": "34d58b442576f9d93a0e79f9da27965c8c47866d434e7514a69478d039e72803",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v1.3.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v1.3.0/LoL-Mid-Coach-v1.3.0-Portable.zip"
 }

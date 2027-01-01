@@ -726,6 +726,45 @@
         </div>
       </div>
 
+      <div class="card" id="evolutionCard">
+        <h2>
+          <span>🧬 自动进化中心（100 分制闭环）</span>
+          <span id="evoGenBadge" class="pill" style="color:#c4b5fd;border-color:#7c3aed;font-weight:700;">Gen 1</span>
+        </h2>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;margin-bottom:5px;">
+          <div>
+            <span id="evoScoreNum" style="font-size:28px;font-weight:800;color:#4ade80;font-variant-numeric:tabular-nums;">--</span>
+            <span style="font-size:12px;color:var(--muted);"> / 100 分</span>
+          </div>
+          <span id="evoPersonalMeta" style="font-size:11px;color:var(--accent);">个人样本: 0 条 · 追踪 --</span>
+        </div>
+        <div class="bar-track" style="height:9px;margin-bottom:8px;">
+          <div id="evoScoreBar" class="bar-fill" style="width:0%;background:linear-gradient(90deg,#8b5cf6,#38bdf8,#22c55e);"></div>
+        </div>
+        <div id="evoKpiRow" style="display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-bottom:9px;text-align:center;font-size:10px;">
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:6px;padding:4px 2px;"><div style="color:var(--muted);">防抓</div><strong id="kpiGank" style="color:#fb923c;">--</strong></div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:6px;padding:4px 2px;"><div style="color:var(--muted);">抓边</div><strong id="kpiRoam" style="color:#4ade80;">--</strong></div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:6px;padding:4px 2px;"><div style="color:var(--muted);">胜率</div><strong id="kpiWin" style="color:#38bdf8;">--</strong></div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:6px;padding:4px 2px;"><div style="color:var(--muted);">稳健</div><strong id="kpiSafety" style="color:#facc15;">--</strong></div>
+          <div style="background:#0f1728;border:1px solid var(--border);border-radius:6px;padding:4px 2px;"><div style="color:var(--muted);">个人</div><strong id="kpiPersonal" style="color:#c4b5fd;">--</strong></div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;">
+          <label class="check-row" style="margin-bottom:0;font-size:12px;">
+            <input id="chkAutoEvolve" type="checkbox" checked onchange="toggleAutoEvolve(this.checked)" />
+            赛后自动进化
+          </label>
+          <button id="btnRunEvolve" class="ai-on" onclick="runEvolutionNow()" style="padding:5px 10px;font-size:12px;">🧬 立即进化评估</button>
+        </div>
+        <div id="evoStatusLine" style="font-size:11px;color:var(--muted);margin-bottom:6px;line-height:1.45;">
+          严格“只进不退”门禁：只有综合分提升且 100% 单测通过才会晋级并热重载。
+        </div>
+        <details id="evoHistoryDetails" style="font-size:11px;color:var(--muted);border-top:1px solid var(--border);padding-top:6px;">
+          <summary style="cursor:pointer;color:#93c5fd;">查看进化代数日志与最近错题本</summary>
+          <div id="evoHistoryList" class="alerts-log" style="max-height:120px;margin-top:6px;"></div>
+          <div id="evoFailuresList" class="alerts-log" style="max-height:105px;margin-top:6px;"></div>
+        </details>
+      </div>
+
       <div class="card">
         <h2><span>决策与语音播报日志</span></h2>
         <div class="alerts-log" id="alertsLog">
@@ -1403,6 +1442,98 @@
       }
     }
 
+    async function runEvolutionNow() {
+      const btn = document.getElementById('btnRunEvolve');
+      const line = document.getElementById('evoStatusLine');
+      btn.disabled = true;
+      btn.textContent = '🧬 进化评估中...';
+      line.textContent = '正在后台运行 RTX 4070 + LightGBM + 影子门禁自进化，完成后自动热重载...';
+      try {
+        const res = await fetch('/api/evolution/run', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ generations: 1, params_only: false })
+        });
+        const data = await res.json();
+        line.textContent = data.message || data.error || '已触发后台自进化';
+      } catch (e) {
+        line.textContent = '进化请求异常：' + e;
+        btn.disabled = false;
+        btn.textContent = '🧬 立即进化评估';
+      }
+    }
+
+    async function toggleAutoEvolve(checked) {
+      try {
+        await fetch('/api/evolution/config', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ auto_evolve_after_match: !!checked })
+        });
+      } catch (e) {}
+    }
+
+    function renderEvolutionCard(evo) {
+      if (!evo) return;
+      document.getElementById('evoGenBadge').textContent = `Gen ${evo.generation || 1}`;
+      const score = Number(evo.fitness_score || 0);
+      const scoreEl = document.getElementById('evoScoreNum');
+      scoreEl.textContent = score > 0 ? score.toFixed(1) : '--';
+      scoreEl.style.color = score >= 82 ? '#4ade80' : (score >= 70 ? '#38bdf8' : '#facc15');
+      document.getElementById('evoScoreBar').style.width = `${Math.max(0, Math.min(100, score))}%`;
+
+      const m = evo.metrics || {};
+      document.getElementById('kpiGank').textContent = m.kpi_gank !== undefined ? `${Number(m.kpi_gank).toFixed(1)}/25` : '--';
+      document.getElementById('kpiRoam').textContent = m.kpi_roam !== undefined ? `${Number(m.kpi_roam).toFixed(1)}/25` : '--';
+      document.getElementById('kpiWin').textContent = m.kpi_win !== undefined ? `${Number(m.kpi_win).toFixed(1)}/20` : '--';
+      document.getElementById('kpiSafety').textContent = m.kpi_safety !== undefined ? `${Number(m.kpi_safety).toFixed(1)}/15` : '--';
+      document.getElementById('kpiPersonal').textContent = m.kpi_personal !== undefined ? `${Number(m.kpi_personal).toFixed(1)}/15` : '--';
+
+      const ps = evo.personal_samples || {};
+      const pTotal = (ps.gank || 0) + (ps.roam || 0) + (ps.win || 0);
+      const trkStr = evo.live_self_tracking_pct !== null && evo.live_self_tracking_pct !== undefined
+        ? `本局定位 ${evo.live_self_tracking_pct}%`
+        : `个人 ${ps.matches || 0} 局`;
+      document.getElementById('evoPersonalMeta').textContent = `个人样本 ${pTotal} 条 · ${trkStr}`;
+
+      const chk = document.getElementById('chkAutoEvolve');
+      if (chk && document.activeElement !== chk) {
+        chk.checked = !!evo.auto_evolve_after_match;
+      }
+      const btn = document.getElementById('btnRunEvolve');
+      if (evo.busy) {
+        btn.disabled = true;
+        btn.textContent = '🧬 进化评估中...';
+      } else {
+        btn.disabled = false;
+        btn.textContent = '🧬 立即进化评估';
+      }
+      if (evo.last_message) {
+        document.getElementById('evoStatusLine').textContent = evo.last_message;
+      } else if (m.gank_auc) {
+        document.getElementById('evoStatusLine').textContent =
+          `当前基准：Gank AUC ${Number(m.gank_auc).toFixed(4)} (${m.gank_top15_lift || '--'}x) · Roam AUC ${Number(m.roam_auc).toFixed(4)} (${m.roam_top15_lift || '--'}x) · Win AUC ${Number(m.win_auc).toFixed(4)}`;
+      }
+
+      const hist = evo.history || [];
+      document.getElementById('evoHistoryList').innerHTML = hist.length > 0
+        ? hist.slice(0, 6).map(h => {
+            const ok = h.status === 'PROMOTED';
+            const badge = ok
+              ? '<span style="color:#4ade80;font-weight:700;">⬆ 晋级</span>'
+              : '<span style="color:#fbbf24;font-weight:700;">🛡 门禁拦截</span>';
+            return `<div class="alert-item">${badge} <strong>Gen ${h.generation}</strong> · ${h.reason || ''}</div>`;
+          }).join('')
+        : '<div class="alert-item" style="color:var(--muted);">尚无进化日志，可点击「立即进化评估」或在单局结束后自动运行。</div>';
+
+      const fails = evo.recent_failures || [];
+      document.getElementById('evoFailuresList').innerHTML = fails.length > 0
+        ? fails.slice(0, 4).map(f =>
+            `<div class="alert-item"><span style="color:#f87171;font-weight:700;">[错题 ${f.category}]</span> ${f.summary || ''}</div>`
+          ).join('')
+        : '<div class="alert-item" style="color:var(--muted);">当前错题本为空，零高危异常记录。</div>';
+    }
+
     function updateVoiceBtn() {
       const btn = document.getElementById('btnVoice');
       btn.textContent = `本地语音：${voiceEnabled ? '开' : '关'}`;
@@ -1735,6 +1866,10 @@
           document.getElementById('tmHeight').value = payload.teammates_hud_roi.height;
         }
         roiInitialized = true;
+      }
+
+      if (payload.evolution) {
+        renderEvolutionCard(payload.evolution);
       }
 
       const snap = payload.snapshot;

@@ -4,7 +4,9 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager
 import ctypes
+import json
 import logging
+import subprocess
 import sys
 import threading
 import time
@@ -28,6 +30,8 @@ from lol_coach.capture import (
 from lol_coach.config import AppConfig, LLMConfig, MinimapROI, OverlayConfig
 from lol_coach.data import DataDragonIconCache
 from lol_coach.engine import CoachCoordinator
+from lol_coach.engine.evolution import reload_adaptive_params
+from lol_coach.engine.pro_ml_model import reload_pro_ml_models
 from lol_coach.llm import PROVIDER_PRESETS, DualBrainCoach, LLMClient
 from lol_coach.llm.providers import mask_api_key
 from lol_coach.models import CoachSnapshot, GameState
@@ -167,6 +171,15 @@ class FlashClearRequest(BaseModel):
     role: str
 
 
+class EvolutionRunRequest(BaseModel):
+    generations: int = 1
+    params_only: bool = False
+
+
+class EvolutionConfigRequest(BaseModel):
+    auto_evolve_after_match: Optional[bool] = None
+
+
 class CoachRuntime:
     """Background execution engine coordinating capture, CV, decisions, and voice alerts."""
 
@@ -269,6 +282,10 @@ class CoachRuntime:
         self._last_viewport_check_mono: float = 0.0
         self._visual_calibrated_match_key: str = ""
         self._last_auto_calib_msg: str = ""
+        self._evolution_busy: bool = False
+        self._evolution_last_msg: str = ""
+        self._evolution_cache_mono: float = 0.0
+        self._evolution_cached_summary: Dict[str, Any] = {}
 
     def start(self) -> None:
         if self._running:
@@ -824,9 +841,129 @@ class CoachRuntime:
             "message": "正在重启中单助手服务，约 2 秒后自动刷新页面...",
         }
 
+    def _has_local_evolver_assets(self) -> tuple:
+        script_path = self.app_dir / "scripts" / "auto_evolve.py"
+        shard_dir = self.app_dir / "build_cache" / "ml_assets"
+        has_shards = shard_dir.exists() and any(
+            p.stat().st_size > 20_000_000 for p in shard_dir.glob("shard-*.tar")
+        )
+        trainer_py = self.app_dir / "build_cache" / "trainer_venv" / "Scripts" / "python.exe"
+        return script_path.exists() and has_shards, script_path, trainer_py
+
+    def get_evolution_status(self, force: bool = False) -> Dict[str, Any]:
+        now = time.monotonic()
+        if not force and self._evolution_cached_summary and (now - self._evolution_cache_mono) < 3.0:
+            out = dict(self._evolution_cached_summary)
+            out["busy"] = self._evolution_busy
+            out["auto_evolve_after_match"] = bool(self.config.evolution.auto_evolve_after_match)
+            out["last_message"] = self._evolution_last_msg
+            return out
+
+        summary = self.coordinator.experience_recorder.get_summary()
+        has_assets, _, trainer_py = self._has_local_evolver_assets()
+        summary["busy"] = self._evolution_busy
+        summary["auto_evolve_after_match"] = bool(self.config.evolution.auto_evolve_after_match)
+        summary["last_message"] = self._evolution_last_msg
+        summary["gpu_trainer_available"] = bool(has_assets and trainer_py.exists())
+        summary["local_evolver_ready"] = bool(has_assets)
+        self._evolution_cached_summary = dict(summary)
+        self._evolution_cache_mono = now
+        return summary
+
+    def update_evolution_config(self, req: EvolutionConfigRequest) -> Dict[str, Any]:
+        with self._lock:
+            if req.auto_evolve_after_match is not None:
+                self.config.evolution.auto_evolve_after_match = bool(req.auto_evolve_after_match)
+                self.config.save(self.config_path)
+        return {"ok": True, "evolution": self.get_evolution_status(force=True)}
+
+    def run_evolution_now(self, generations: int = 1, params_only: bool = False) -> Dict[str, Any]:
+        with self._lock:
+            if self._evolution_busy:
+                return {"ok": False, "busy": True, "error": "自进化任务正在运行中，请稍候..."}
+            self._evolution_busy = True
+            self._evolution_last_msg = "正在 RTX 4070 + 影子门禁执行自进化评估..."
+        try:
+            has_assets, script_path, trainer_py = self._has_local_evolver_assets()
+            if not has_assets:
+                msg = "便携客户端已持续积累你的个人实战样本与错题本；完整 GPU 进化请在开发端运行或通过一键更新获取最新权重。"
+                self._evolution_last_msg = msg
+                return {
+                    "ok": True,
+                    "promoted": False,
+                    "message": msg,
+                    "evolution": self.get_evolution_status(force=True),
+                }
+
+            py_exe = str(trainer_py) if trainer_py.exists() else sys.executable
+            cmd = [py_exe, "-u", str(script_path), "--generations", str(max(1, min(5, int(generations))))]
+            if params_only or not trainer_py.exists():
+                cmd.append("--params-only")
+
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self.app_dir),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=360,
+            )
+            lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip()]
+            parsed: Optional[Dict[str, Any]] = None
+            for ln in reversed(lines):
+                if ln.startswith("{") and ln.endswith("}"):
+                    try:
+                        parsed = json.loads(ln)
+                        break
+                    except Exception:
+                        pass
+
+            # Always hot-reload both models and adaptive params after an evolution cycle!
+            reload_adaptive_params()
+            reload_pro_ml_models()
+
+            if parsed and parsed.get("ok"):
+                msg = parsed.get("message") or (
+                    f"进化晋级 Gen {parsed.get('generation')}（{parsed.get('after_score')}/100）"
+                    if parsed.get("promoted")
+                    else f"Gen {parsed.get('generation')}（{parsed.get('after_score')}/100）已处局部最优"
+                )
+                self._evolution_last_msg = msg
+                parsed["evolution"] = self.get_evolution_status(force=True)
+                logger.info("自进化完成：%s", msg)
+                return parsed
+
+            err = (proc.stderr or proc.stdout or "未知进化错误").strip()[-240:]
+            self._evolution_last_msg = f"进化异常：{err}"
+            return {
+                "ok": False,
+                "error": err,
+                "evolution": self.get_evolution_status(force=True),
+            }
+        except Exception as exc:
+            self._evolution_last_msg = f"进化失败：{exc}"
+            return {"ok": False, "error": str(exc), "evolution": self.get_evolution_status(force=True)}
+        finally:
+            with self._lock:
+                self._evolution_busy = False
+
+    def trigger_evolution_async(self, generations: int = 1, params_only: bool = False) -> Dict[str, Any]:
+        with self._lock:
+            if self._evolution_busy:
+                return {"ok": False, "busy": True, "message": "自进化正在后台运行中..."}
+        threading.Thread(
+            target=self.run_evolution_now,
+            args=(generations, params_only),
+            name="auto-evolver",
+            daemon=True,
+        ).start()
+        return {"ok": True, "started": True, "message": "已启动后台自进化评估，完成后自动热重载权重"}
+
     def get_latest_payload(self) -> Dict[str, Any]:
         ver_info = self.updater.current_version_info()
         _, _, llm_busy = self.dual_brain.get_state()
+        evo_summary = self.get_evolution_status(force=False)
         with self._lock:
             upd = self._last_update_check
             return {
@@ -852,6 +989,7 @@ class CoachRuntime:
                 "teammates_hud_roi": self.config.capture.teammates_hud_roi.to_mss_region(),
                 "hud_scan_enabled": self.config.capture.hud_scan_enabled,
                 "overlay": self.config.overlay.__dict__,
+                "evolution": evo_summary,
                 "snapshot": self._latest_snapshot,
             }
 
@@ -895,7 +1033,14 @@ class CoachRuntime:
                         polled = self.live_api.poll()
                         if polled is None:
                             if self._active_match_key:
-                                logger.info("上一场对局已结束，已重置状态并继续监听新对局...")
+                                ended_gs = self._cached_live_state
+                                ended_dur = float(self._last_live_game_time)
+                                flushed_win = self.coordinator.experience_recorder.finalize_match(ended_gs)
+                                logger.info(
+                                    "上一场对局已结束（时长 %.0fs，结算写入 %d 条胜率经验），已重置状态并继续监听新对局...",
+                                    ended_dur,
+                                    flushed_win,
+                                )
                                 self._active_match_key = ""
                                 self._last_live_game_time = 0.0
                                 self._tab_captured_at = None
@@ -904,6 +1049,12 @@ class CoachRuntime:
                                 self._tab_jpeg_mono = 0.0
                                 self.tracker.reset()
                                 self.coordinator.reset_state()
+                                if (
+                                    self.config.evolution.auto_evolve_after_match
+                                    and ended_dur >= float(self.config.evolution.min_match_sec)
+                                ):
+                                    logger.info("触发赛后自动进化评估（后台执行，完成后自动热重载）...")
+                                    self.trigger_evolution_async(generations=1)
                             self._cached_live_state = None
                         else:
                             new_key = _build_live_match_key(polled)
@@ -1220,6 +1371,20 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
     @app.post("/api/system/restart")
     async def system_restart() -> JSONResponse:
         return JSONResponse(runtime.request_restart_now())
+
+    @app.get("/api/evolution/status")
+    async def evolution_status() -> JSONResponse:
+        return JSONResponse(runtime.get_evolution_status(force=True))
+
+    @app.post("/api/evolution/run")
+    async def evolution_run(req: Optional[EvolutionRunRequest] = None) -> JSONResponse:
+        gens = req.generations if req else 1
+        po = req.params_only if req else False
+        return JSONResponse(runtime.trigger_evolution_async(generations=gens, params_only=po))
+
+    @app.post("/api/evolution/config")
+    async def evolution_config(req: EvolutionConfigRequest) -> JSONResponse:
+        return JSONResponse(runtime.update_evolution_config(req))
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

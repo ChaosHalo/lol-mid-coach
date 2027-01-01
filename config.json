@@ -2,25 +2,25 @@
   "capture": {
     "monitor_index": 1,
     "minimap_roi": {
-      "left": 1640,
-      "top": 800,
-      "width": 280,
-      "height": 280
+      "left": 2201,
+      "top": 1083,
+      "width": 342,
+      "height": 342
     },
     "ability_bar_roi": {
-      "left": 762,
-      "top": 972,
-      "width": 292,
-      "height": 48
+      "left": 1060,
+      "top": 1315,
+      "width": 353,
+      "height": 58
     },
     "teammates_hud_roi": {
-      "left": 1636,
-      "top": 715,
-      "width": 278,
-      "height": 78
+      "left": 2204,
+      "top": 963,
+      "width": 335,
+      "height": 103
     },
     "hud_scan_enabled": true,
-    "fps": 4.0
+    "fps": 8.0
   },
   "live_api": {
     "base_url": "https://127.0.0.1:2999",
@@ -29,6 +29,7 @@
   },
   "vision": {
     "use_ddragon_icons": true,
+    "use_yolo_minimap": true,
     "icon_cache_dir": "assets/champions",
     "min_match_confidence": 0.42,
     "memory_timeout_sec": 45.0

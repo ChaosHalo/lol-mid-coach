@@ -129,6 +129,12 @@ class OverlayConfig:
 
 
 @dataclass
+class EvolutionConfig:
+    auto_evolve_after_match: bool = True
+    min_match_sec: float = 180.0
+
+
+@dataclass
 class AppConfig:
     capture: CaptureConfig = field(default_factory=CaptureConfig)
     live_api: LiveAPIConfig = field(default_factory=LiveAPIConfig)
@@ -139,6 +145,7 @@ class AppConfig:
     update: UpdateConfig = field(default_factory=UpdateConfig)
     llm: LLMConfig = field(default_factory=LLMConfig)
     overlay: OverlayConfig = field(default_factory=OverlayConfig)
+    evolution: EvolutionConfig = field(default_factory=EvolutionConfig)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -163,6 +170,7 @@ class AppConfig:
         update = UpdateConfig(**raw.get("update", {}))
         llm = LLMConfig(**raw.get("llm", {}))
         overlay = OverlayConfig(**raw.get("overlay", {}))
+        evolution = EvolutionConfig(**raw.get("evolution", {}))
         return cls(
             capture=capture,
             live_api=live_api,
@@ -173,6 +181,7 @@ class AppConfig:
             update=update,
             llm=llm,
             overlay=overlay,
+            evolution=evolution,
         )
 
     @classmethod
