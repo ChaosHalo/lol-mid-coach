@@ -395,10 +395,26 @@ def evaluate_gank_risk(
             w_ml = float(ap_cfg.gank_ml_weight)
             cap = float(ap_cfg.gank_ml_delta_cap)
             blended = (1.0 - w_ml) * rule_prob_pct + w_ml * ml_gank
-            delta = max(-cap, min(cap, blended - rule_prob_pct))
+            # Asymmetric safety cap: preserve extreme textbook gank traps (rule >= 82%) while letting
+            # the 34-feature XGB+LGB ensemble freely filter noise on moderate/ambiguous frames!
+            down_cap = min(cap, 24.0) if rule_prob_pct >= 82.0 else cap
+            delta = max(-down_cap, min(cap, blended - rule_prob_pct))
             rule_prob_pct += delta
             if abs(delta) >= 5.0:
                 factors.append(f"职业赛双模型集成校准被抓风险({int(ml_gank)}%)")
+
+    # Physical floor: if enemy JG is CURRENTLY VISIBLE right next to Mid (<0.23), NEVER suppress below HIGH!
+    if (
+        enemy_jg is not None
+        and not enemy_jg.is_dead
+        and enemy_jg_track is not None
+        and enemy_jg_track.visible
+        and enemy_jg_track.x is not None
+        and enemy_jg_track.y is not None
+        and t >= 115.0
+        and math.hypot(enemy_jg_track.x - MID_CENTER[0], enemy_jg_track.y - MID_CENTER[1]) < 0.23
+    ):
+        rule_prob_pct = max(rule_prob_pct, max(58.0, float(ap_cfg.gank_high_threshold) + 3.0))
 
     # Enemy Fog-of-War Jungle Path & Arrival ETA Estimator
     # Skip scary ETA if enemy JG is confirmed far away or last seen inside Enemy Base (recalling/respawning)!

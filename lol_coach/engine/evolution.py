@@ -24,12 +24,12 @@ DEFAULT_DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 
 # Strict safety bounds so autonomous parameter evolution can NEVER drift into unsafe regimes
 PARAM_BOUNDS: Dict[str, Tuple[float, float]] = {
-    "gank_ml_weight": (0.50, 0.82),
-    "gank_ml_delta_cap": (20.0, 35.0),
+    "gank_ml_weight": (0.50, 0.94),
+    "gank_ml_delta_cap": (20.0, 48.0),
     "gank_high_threshold": (48.0, 62.0),
     "gank_critical_threshold": (70.0, 82.0),
-    "roam_ml_weight": (0.50, 0.82),
-    "roam_ml_delta_cap": (20.0, 35.0),
+    "roam_ml_weight": (0.50, 0.94),
+    "roam_ml_delta_cap": (20.0, 48.0),
     "roam_base_threshold": (61.0, 72.0),
 }
 

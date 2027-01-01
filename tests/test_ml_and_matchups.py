@@ -470,3 +470,44 @@ def test_config_evolution_backward_compatible(tmp_path) -> None:
     cfg = AppConfig.load(cfg_path)
     assert cfg.evolution.auto_evolve_after_match is True
     assert cfg.evolution.min_match_sec == 180.0
+
+
+def test_feature_engineering_v3_dims_and_platt_calibration() -> None:
+    from lol_coach.capture import DemoScenarioProvider
+    from lol_coach.engine.pro_ml_model import ProEsportsMLModels, _CompactGBDT
+    from lol_coach.engine.wave_clock import compute_wave_clock
+    from lol_coach.models import LaneWavePositions, MinimapSnapshot, TrackedChampion
+
+    ml = ProEsportsMLModels()
+    assert ml.loaded
+    assert len(ml.win_prob_model.features) == 26
+    assert len(ml.gank_model.features) == 34
+    assert len(ml.roam_model.features) == 35
+    assert int(ml.meta.get("trained_games", 0)) >= 1800
+
+    # Verify live inference emits matching 26/34/35-dim cached feature vectors & calibrated probabilities
+    demo = DemoScenarioProvider(demo_champion="Pantheon")
+    gs, _ = demo.build_at_time(420.0)
+    mm = MinimapSnapshot(
+        game_time=420.0,
+        champions={
+            p.champ_id: TrackedChampion(p.champ_id, p.zh_name, p.team, p.role, visible=True, x=0.5, y=0.5)
+            for p in gs.players
+        },
+        waves=LaneWavePositions(top=0.38, mid=0.62, bot=0.35),
+    )
+    wc = compute_wave_clock(gs)
+    wp = ml.predict_win_probability(gs)
+    gp = ml.predict_gank_probability(gs, mm, 0.62, wave_clock=wc, hp_drop_5s=0.1)
+    rp = ml.predict_roam_success("BOT", gs, mm, wc, enemy_overextended=True, ally_jg_nearby=True)
+    assert wp is not None and 1.0 <= wp <= 99.0
+    assert gp is not None and 1.0 <= gp <= 98.0
+    assert rp is not None and 1.0 <= rp <= 99.0
+    assert len(ml.last_win_vec) == 26
+    assert len(ml.last_gank_vec) == 34
+    assert len(ml.last_roam_vecs["BOT"]) == 35
+
+    # Verify optional Platt calibration shifts probability smoothly while preserving ordering
+    m_id = _CompactGBDT({"name": "t", "features": ["a"], "init_score": 0.0, "trees": [{"f": [-2], "t": [-2.0], "l": [-1], "r": [-1], "v": [1.0]}]})
+    m_cal = _CompactGBDT({"name": "t", "features": ["a"], "init_score": 0.0, "trees": [{"f": [-2], "t": [-2.0], "l": [-1], "r": [-1], "v": [1.0]}], "cal_a": 1.5, "cal_b": 0.2})
+    assert m_cal.predict_proba([0.0]) > m_id.predict_proba([0.0])

@@ -151,6 +151,44 @@ def _player_power_from_tensors(xc_row: np.ndarray, xk_row: np.ndarray, comp_item
     return lv * 2.2 + comp_items * 4.5 + k * 1.15 + a * 0.45 - d * 0.85 + cs * 0.045
 
 
+WIN_FEATURES = [
+    "t_min", "kill_diff", "death_adv", "lv_diff", "cs_diff", "item_diff", "alive_diff",
+    "mid_lv_diff", "mid_cs_diff", "mid_kda_diff", "jg_lv_diff", "est_gold_diff_k",
+    "tower_diff", "inhib_diff", "dragon_diff", "baron_diff", "grub_herald_diff", "gold_per_sqrt_t",
+    "assist_diff", "team_power_diff", "max_carry_diff", "alive_diff_late",
+    "dragon_soul_adv", "tower_inhib_late", "gold_x_late", "bot_top_power_diff",
+]
+GANK_FEATURES = [
+    "t_min", "hp_frac", "mid_lv", "mid_depth", "flash_up", "ejg_dist", "ejg_vis",
+    "ejg_miss", "ejg_lv_diff", "esup_dist", "ajg_dist", "emid_alive", "emid_lv_diff",
+    "ejg_closing", "esup_closing", "min_ganker_dist", "emid_dist", "hp_drop_5s",
+    "ejg_ult_window", "obj_pressure_soon",
+    "ally_mid_mobility", "ejg_gank_threat", "esup_roam_affinity", "emid_cc_setup",
+    "hp_loss_x_depth", "depth_x_no_flash", "ejg_closing_near", "esup_closing_near",
+    "emid_closing", "ajg_closing", "enemy_near_mid_cnt", "mid_local_num_diff",
+    "min_any_nonmid_enemy_dist", "ejg_power_diff",
+]
+ROAM_FEATURES = [
+    "t_min", "mid_lv", "ult_up", "hp_frac", "overext", "ajg_same", "ejg_safe",
+    "enemy_no_flash", "mid_wave", "lane_wave", "lv_adv", "item_adv", "obj_match",
+    "dist_mid_to_lane", "ajg_dist_to_lane", "ejg_dist_to_lane", "emid_dist_to_lane",
+    "ally_lane_hp", "numbers_adv", "lane_power_diff", "team_kill_diff",
+    "ally_mid_roam_affinity", "ally_mid_semi_global", "ally_lane_cc", "enemy_lane_mobility",
+    "is_bot_lane", "emid_dead", "mid_closing_to_lane", "ajg_closing_to_lane",
+    "ejg_closing_to_lane", "emid_closing_to_lane", "ally_lane_dist_to_enemy",
+    "ally_near_tight", "enemy_near_tight", "overext_x_ajg_prox",
+]
+
+
+def select_frozen_val_gids(all_gids: np.ndarray) -> set:
+    """Freeze shard-0008..0009 (gids 8000..9999 = 200 unseen pro games) whenever >=10 shards exist for 100% fair A/B."""
+    g_list = sorted(int(g) for g in np.unique(all_gids))
+    frozen = [g for g in g_list if 8000 <= g < 10000]
+    if len(frozen) >= 150 and len(g_list) >= 900:
+        return set(frozen)
+    return set(g_list[int(len(g_list) * 0.8) :])
+
+
 def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
     """Worker-safe extractor for one pro-match tar shard (runs across CPU cores in parallel!)."""
     tar_path_str, game_id_offset = args
@@ -186,10 +224,11 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
             T = xc.shape[0]
 
             # --------------------------------------------------------------
-            # 1) Win Probability samples (18 battlefield + objective features)
+            # 1) Win Probability samples (26 battlefield + objective + interaction features)
             # --------------------------------------------------------------
             for t in range(180, T - 30, 20):
                 comp = [_count_completed_items(xi[t, i]) for i in range(10)]
+                pows = [_player_power_from_tensors(xc[t, i], xk[t, i], comp[i]) for i in range(10)]
                 t_min = t / 60.0
                 for is_blue in (True, False):
                     a_idx = (0, 1, 2, 3, 4) if is_blue else (5, 6, 7, 8, 9)
@@ -199,6 +238,8 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                     e_k = sum(float(xk[t, i, 0]) for i in e_idx)
                     a_d = sum(float(xk[t, i, 1]) for i in a_idx)
                     e_d = sum(float(xk[t, i, 1]) for i in e_idx)
+                    a_ast = sum(float(xk[t, i, 2]) for i in a_idx)
+                    e_ast = sum(float(xk[t, i, 2]) for i in e_idx)
                     a_lv = sum(float(xc[t, i, 2]) for i in a_idx)
                     e_lv = sum(float(xc[t, i, 2]) for i in e_idx)
                     a_cs = sum(float(xc[t, i, 25]) for i in a_idx)
@@ -207,6 +248,12 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                     e_it = sum(comp[i] for i in e_idx)
                     a_al = sum(float(xc[t, i, 0]) for i in a_idx)
                     e_al = sum(float(xc[t, i, 0]) for i in e_idx)
+                    team_pow_diff = sum(pows[i] for i in a_idx) - sum(pows[i] for i in e_idx)
+                    max_carry_diff = max(pows[i] for i in a_idx) - max(pows[i] for i in e_idx)
+                    bot_top_pow_diff = (
+                        (pows[a_idx[0]] + pows[a_idx[3]] + pows[a_idx[4]])
+                        - (pows[e_idx[0]] + pows[e_idx[3]] + pows[e_idx[4]])
+                    )
 
                     mid_a, mid_e = a_idx[2], e_idx[2]
                     jg_a, jg_e = a_idx[1], e_idx[1]
@@ -220,12 +267,23 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                     # Exact live-observable objective diffs from X_team (mirrors Riot Live Client API events!)
                     tower_diff = float(xt[t, at_i, 4] - xt[t, et_i, 4])
                     inhib_diff = float(xt[t, at_i, 5] - xt[t, et_i, 5])
-                    dragon_diff = float(np.sum(xt[t, at_i, 17:23]) - np.sum(xt[t, et_i, 17:23]))
+                    a_drakes = float(np.sum(xt[t, at_i, 17:23]))
+                    e_drakes = float(np.sum(xt[t, et_i, 17:23]))
+                    dragon_diff = a_drakes - e_drakes
                     baron_diff = float(xt[t, at_i, 23] - xt[t, et_i, 23])
                     grub_herald_diff = float(
                         (xt[t, at_i, 24] + 2.0 * xt[t, at_i, 25]) - (xt[t, et_i, 24] + 2.0 * xt[t, et_i, 25])
                     )
                     gold_per_sqrt_t = est_gold_k / math.sqrt(max(t_min, 4.0))
+                    alive_diff_late = (a_al - e_al) * min(1.8, max(0.25, (t_min - 6.0) / 14.0))
+                    dragon_soul_adv = (
+                        (1.0 if a_drakes >= 3.0 else 0.0)
+                        + (1.0 if a_drakes >= 4.0 else 0.0)
+                        - (1.0 if e_drakes >= 3.0 else 0.0)
+                        - (1.0 if e_drakes >= 4.0 else 0.0)
+                    )
+                    tower_inhib_late = (tower_diff + 3.0 * inhib_diff) * min(1.6, max(0.3, t_min / 20.0))
+                    gold_x_late = est_gold_k * min(1.5, max(0.3, t_min / 22.0))
 
                     X_win.append([
                         t_min,
@@ -246,6 +304,14 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                         baron_diff,
                         grub_herald_diff,
                         gold_per_sqrt_t,
+                        a_ast - e_ast,
+                        team_pow_diff,
+                        max_carry_diff,
+                        alive_diff_late,
+                        dragon_soul_adv,
+                        tower_inhib_late,
+                        gold_x_late,
+                        bot_top_pow_diff,
                     ])
                     y_win.append(y_blue_win if is_blue else (1 - y_blue_win))
                     g_win.append(g_idx)
@@ -307,9 +373,11 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                     emid_alive = 1.0 if xc[t, emid_i, 0] > 0.5 else 0.0
                     emid_lv_d = float(xc[t, emid_i, 2] - mid_lv)
 
-                    # NEW spatio-temporal & battlefield gank features
+                    # NEW spatio-temporal & battlefield gank features (v3 -> 34 dims)
                     ejg_closing = _closing_speed(xc, t, ejg_i, mx, mz, dt=4) if ejg_alive else 0.0
                     esup_closing = _closing_speed(xc, t, esup_i, mx, mz, dt=4) if esup_alive else 0.0
+                    emid_closing = _closing_speed(xc, t, emid_i, mx, mz, dt=4) if emid_alive > 0.5 else 0.0
+                    ajg_closing = _closing_speed(xc, t, ajg_i, mx, mz, dt=4) if ajg_alive else 0.0
                     min_ganker_dist = min(ejg_dist, esup_dist)
                     emid_dist = (
                         math.hypot(float(xc[t, emid_i, 22]) - mx, float(xc[t, emid_i, 23]) - mz)
@@ -320,6 +388,28 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                     hp_drop_5s = max(-0.4, min(0.8, hp_5s_ago - hp_frac))
                     ejg_ult_window = 1.0 if (ejg_alive and float(xc[t, ejg_i, 2]) >= 6.0) else 0.0
                     obj_pressure_soon = 1.0 if (float(xg[t, 1]) <= 55.0 or float(xg[t, 2]) <= 55.0) else 0.0
+
+                    enemy_near_mid_cnt = 0
+                    min_any_nonmid_dist = 0.95
+                    for ei in enemy_ids:
+                        if xc[t, ei, 0] > 0.5:
+                            d_ei = math.hypot(float(xc[t, ei, 22]) - mx, float(xc[t, ei, 23]) - mz)
+                            if d_ei < 0.26:
+                                enemy_near_mid_cnt += 1
+                            if ei != emid_i and d_ei < min_any_nonmid_dist:
+                                min_any_nonmid_dist = d_ei
+                    ally_near_mid_cnt = sum(
+                        1 for ai in ally_ids
+                        if xc[t, ai, 0] > 0.5 and math.hypot(float(xc[t, ai, 22]) - mx, float(xc[t, ai, 23]) - mz) < 0.26
+                    )
+                    mid_local_num_diff = float(enemy_near_mid_cnt - ally_near_mid_cnt)
+                    ejg_pow = _player_power_from_tensors(xc[t, ejg_i], xk[t, ejg_i], _count_completed_items(xi[t, ejg_i]))
+                    ajg_pow = _player_power_from_tensors(xc[t, ajg_i], xk[t, ajg_i], _count_completed_items(xi[t, ajg_i]))
+                    ejg_power_diff = ejg_pow - ajg_pow
+                    hp_loss_x_depth = (1.0 - hp_frac) * mid_depth
+                    depth_x_no_flash = mid_depth * (1.0 - flash_up)
+                    ejg_closing_near = ejg_closing / max(0.12, ejg_dist)
+                    esup_closing_near = esup_closing / max(0.12, esup_dist)
 
                     fut_end = min(T - 1, t + 25)
                     mid_died = float(xk[fut_end, mid_i, 1] - xk[t, mid_i, 1]) >= 1.0
@@ -361,6 +451,16 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                         float(profs[ejg_i].gank_threat),
                         float(profs[esup_i].roam_affinity),
                         float(profs[emid_i].cc_setup),
+                        hp_loss_x_depth,
+                        depth_x_no_flash,
+                        ejg_closing_near,
+                        esup_closing_near,
+                        emid_closing,
+                        ajg_closing,
+                        float(enemy_near_mid_cnt),
+                        mid_local_num_diff,
+                        min_any_nonmid_dist,
+                        ejg_power_diff,
                     ])
                     y_gank.append(gank_hit)
                     g_gank.append(g_idx)
@@ -426,15 +526,38 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                             if alive_as
                             else 0.0
                         )
-                        ally_near = sum(
-                            1 for ai in ally_ids
-                            if xc[t, ai, 0] > 0.5 and math.hypot(float(xc[t, ai, 22]) - tx, float(xc[t, ai, 23]) - tz) < 0.30
-                        )
-                        enemy_near = sum(
-                            1 for ei in enemy_ids
-                            if xc[t, ei, 0] > 0.5 and math.hypot(float(xc[t, ei, 22]) - tx, float(xc[t, ei, 23]) - tz) < 0.30
-                        )
+                        ally_near = 0
+                        ally_near_tight = 0
+                        for ai in ally_ids:
+                            if xc[t, ai, 0] > 0.5:
+                                d_a = math.hypot(float(xc[t, ai, 22]) - tx, float(xc[t, ai, 23]) - tz)
+                                if d_a < 0.30:
+                                    ally_near += 1
+                                if d_a < 0.18:
+                                    ally_near_tight += 1
+                        enemy_near = 0
+                        enemy_near_tight = 0
+                        for ei in enemy_ids:
+                            if xc[t, ei, 0] > 0.5:
+                                d_e = math.hypot(float(xc[t, ei, 22]) - tx, float(xc[t, ei, 23]) - tz)
+                                if d_e < 0.30:
+                                    enemy_near += 1
+                                if d_e < 0.18:
+                                    enemy_near_tight += 1
                         numbers_adv = float(ally_near - enemy_near)
+
+                        is_bot_lane = 1.0 if lane_name == "BOT" else 0.0
+                        emid_dead = 1.0 if xc[t, emid_i, 0] < 0.5 else 0.0
+                        mid_closing_to_lane = _closing_speed(xc, t, mid_i, tx, tz, dt=4)
+                        ajg_closing_to_lane = _closing_speed(xc, t, ajg_i, tx, tz, dt=4)
+                        ejg_closing_to_lane = _closing_speed(xc, t, ejg_i, tx, tz, dt=4)
+                        emid_closing_to_lane = _closing_speed(xc, t, emid_i, tx, tz, dt=4)
+                        ally_lane_dist_to_enemy = (
+                            sum(math.hypot(float(xc[t, ai, 22]) - tx, float(xc[t, ai, 23]) - tz) for ai in alive_as) / len(alive_as)
+                            if alive_as
+                            else 0.95
+                        )
+                        overext_x_ajg_prox = (1.0 - lane_wave_est) * max(0.0, 1.0 - ajg_dist_to_lane)
 
                         a_lane_pow = sum(_player_power_from_tensors(xc[t, ai], xk[t, ai], comp_t[ai]) for ai in a_lane_ids)
                         e_lane_pow = sum(_player_power_from_tensors(xc[t, ei], xk[t, ei], comp_t[ei]) for ei in e_ids)
@@ -483,6 +606,16 @@ def extract_single_shard(args: Tuple[str, int]) -> Dict[str, Any]:
                             1.0 if profs[mid_i].semi_global_ult else 0.0,
                             float(ally_lane_cc),
                             float(enemy_lane_mob),
+                            is_bot_lane,
+                            emid_dead,
+                            mid_closing_to_lane,
+                            ajg_closing_to_lane,
+                            ejg_closing_to_lane,
+                            emid_closing_to_lane,
+                            ally_lane_dist_to_enemy,
+                            float(ally_near_tight),
+                            float(enemy_near_tight),
+                            overext_x_ajg_prox,
                         ])
                         y_roam.append(roam_kill)
                         g_roam.append(g_idx)
@@ -674,21 +807,21 @@ def _fit_winprob_hybrid(
     mono = tuple([0] + [1] * (n_feat - 1))
     spec_xgb, xgb_auc, _, backend, _, xgb_va_prob = _fit_fast_gbdt(
         X_tr, y_tr, X_va, y_va,
-        "win_prob", feat_names, n_est=80, max_depth=3, use_gpu=use_gpu,
-        monotone_constraints=mono,
+        "win_prob", feat_names, n_est=190, max_depth=5, use_gpu=use_gpu,
+        monotone_constraints=mono, learning_rate=0.026, min_child_weight=90, reg_lambda=25.0,
     )
     lgb_trees, lgb_init, lgb_va_prob, lgb_auc = _fit_lgb_sibling(
-        X_tr, y_tr, X_va, y_va, "win_prob", n_est=80, max_depth=3, monotone_constraints=mono
+        X_tr, y_tr, X_va, y_va, "win_prob", n_est=190, max_depth=5, monotone_constraints=mono, learning_rate=0.026,
     )
 
     best_lw, best_gw, best_auc, best_brier, best_score = 0.4, 0.5, 0.0, 1.0, -999.0
-    for gw in (0.0, 0.35, 0.50, 0.65, 1.0):
+    for gw in (0.0, 0.25, 0.50, 0.75, 1.0):
         tree_p = (1.0 - gw) * xgb_va_prob + gw * lgb_va_prob
-        for lw in (0.0, 0.20, 0.35, 0.50, 0.65, 0.80, 1.0):
+        for lw in (0.0, 0.15, 0.30, 0.45, 0.60, 0.75, 1.0):
             blend = lw * lr_va_prob + (1.0 - lw) * tree_p
             a = roc_auc_score(y_va, blend)
             b = brier_score_loss(y_va, blend)
-            score = a - 0.15 * b
+            score = a - 0.22 * b
             if score > best_score:
                 best_score, best_auc, best_brier, best_lw, best_gw = score, a, b, lw, gw
 
@@ -697,12 +830,14 @@ def _fit_winprob_hybrid(
         spec_xgb["lgb_trees"] = lgb_trees
         spec_xgb["lgb_init_score"] = lgb_init
         spec_xgb["lgb_weight"] = best_gw
+        if best_gw >= 1.0:
+            spec_xgb["trees"] = []
     spec_xgb["linear_weight"] = best_lw
     spec_xgb["linear_coef"] = [round(float(w), 6) for w in raw_weights]
     spec_xgb["linear_bias"] = round(raw_bias, 6)
     spec_xgb["val_auc"] = round(float(best_auc), 4)
     print(
-        f"    (win_prob sub-models: MonoLR={lr_auc:.4f}, MonoXGB={xgb_auc:.4f}, MonoLGB={lgb_auc:.4f} -> Blend(lw={best_lw:.2f},lgb={best_gw:.2f}) AUC={best_auc:.4f})",
+        f"    (win_prob sub-models: MonoLR={lr_auc:.4f}, MonoXGB={xgb_auc:.4f}, MonoLGB={lgb_auc:.4f} -> Blend(lw={best_lw:.2f},lgb={best_gw:.2f}) AUC={best_auc:.4f}, Brier={best_brier:.4f})",
         flush=True,
     )
     return spec_xgb, best_auc, best_brier, f"MonoLinear+{backend}+LightGBM", fit_ms
@@ -869,51 +1004,16 @@ def train_and_export(shard_count: int, use_gpu: bool, out_json: Path) -> None:
     patches = sorted({p for r in results for p in r["patches"]})
     print(f"[完成解析] 共 {n_games} 场 2026 Patch {patches} 职业赛，耗时 {time.perf_counter()-t0:.2f}s", flush=True)
 
-    # Strict game-level 80/20 split (last 20% of unique game IDs held out for validation)
+    # Strict game-level frozen holdout (shard-0008..0009 = 200 unseen pro games)
     win_d = merge("win")
     gank_d = merge("gank")
     roam_d = merge("roam")
-    all_gids = np.unique(win_d[2])
-    val_gids = set(all_gids[int(len(all_gids) * 0.8) :].tolist())
+    val_gids = select_frozen_val_gids(win_d[2])
 
     specs = [
-        (
-            "win_prob",
-            win_d,
-            [
-                "t_min", "kill_diff", "death_adv", "lv_diff", "cs_diff", "item_diff", "alive_diff",
-                "mid_lv_diff", "mid_cs_diff", "mid_kda_diff", "jg_lv_diff", "est_gold_diff_k",
-                "tower_diff", "inhib_diff", "dragon_diff", "baron_diff", "grub_herald_diff", "gold_per_sqrt_t",
-            ],
-            70,
-            2,
-        ),
-        (
-            "gank_risk",
-            gank_d,
-            [
-                "t_min", "hp_frac", "mid_lv", "mid_depth", "flash_up", "ejg_dist", "ejg_vis",
-                "ejg_miss", "ejg_lv_diff", "esup_dist", "ajg_dist", "emid_alive", "emid_lv_diff",
-                "ejg_closing", "esup_closing", "min_ganker_dist", "emid_dist", "hp_drop_5s",
-                "ejg_ult_window", "obj_pressure_soon",
-                "ally_mid_mobility", "ejg_gank_threat", "esup_roam_affinity", "emid_cc_setup",
-            ],
-            120,
-            4,
-        ),
-        (
-            "roam_success",
-            roam_d,
-            [
-                "t_min", "mid_lv", "ult_up", "hp_frac", "overext", "ajg_same", "ejg_safe",
-                "enemy_no_flash", "mid_wave", "lane_wave", "lv_adv", "item_adv", "obj_match",
-                "dist_mid_to_lane", "ajg_dist_to_lane", "ejg_dist_to_lane", "emid_dist_to_lane",
-                "ally_lane_hp", "numbers_adv", "lane_power_diff", "team_kill_diff",
-                "ally_mid_roam_affinity", "ally_mid_semi_global", "ally_lane_cc", "enemy_lane_mobility",
-            ],
-            120,
-            4,
-        ),
+        ("win_prob", win_d, WIN_FEATURES, 140, 4),
+        ("gank_risk", gank_d, GANK_FEATURES, 180, 5),
+        ("roam_success", roam_d, ROAM_FEATURES, 180, 5),
     ]
 
     exported_models: Dict[str, Any] = {}

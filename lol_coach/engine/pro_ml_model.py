@@ -43,6 +43,9 @@ class _CompactGBDT:
         self.linear_weight: float = float(spec.get("linear_weight", 0.0))
         self.linear_coef: List[float] = [float(x) for x in (spec.get("linear_coef") or [])]
         self.linear_bias: float = float(spec.get("linear_bias", 0.0))
+        # Optional Platt temperature calibration on ensemble logit (default identity: a=1.0, b=0.0)
+        self.cal_a: float = float(spec.get("cal_a", 1.0))
+        self.cal_b: float = float(spec.get("cal_b", 0.0))
 
     @staticmethod
     def _eval_forest(
@@ -80,8 +83,14 @@ class _CompactGBDT:
         if self.linear_weight > 0.0 and len(self.linear_coef) == len(feat_vec):
             lin_logit = self.linear_bias + sum(w * x for w, x in zip(self.linear_coef, feat_vec))
             lin_prob = _sigmoid(lin_logit)
-            return self.linear_weight * lin_prob + (1.0 - self.linear_weight) * tree_prob
-        return tree_prob
+            prob = self.linear_weight * lin_prob + (1.0 - self.linear_weight) * tree_prob
+        else:
+            prob = tree_prob
+        if self.cal_a != 1.0 or self.cal_b != 0.0:
+            p_clip = max(1e-6, min(1.0 - 1e-6, prob))
+            logit = math.log(p_clip / (1.0 - p_clip))
+            return _sigmoid(self.cal_a * logit + self.cal_b)
+        return prob
 
 
 class ProEsportsMLModels:
@@ -135,6 +144,8 @@ class ProEsportsMLModels:
         e_kills = sum(p.kills for p in enemies)
         a_deaths = sum(p.deaths for p in allies)
         e_deaths = sum(p.deaths for p in enemies)
+        a_assists = sum(p.assists for p in allies)
+        e_assists = sum(p.assists for p in enemies)
         a_lv = sum(p.level for p in allies)
         e_lv = sum(p.level for p in enemies)
         a_cs = sum(p.cs for p in allies)
@@ -143,6 +154,15 @@ class ProEsportsMLModels:
         e_items = sum(p.completed_items for p in enemies)
         a_alive = sum(1 for p in allies if not p.is_dead)
         e_alive = sum(1 for p in enemies if not p.is_dead)
+        a_powers = [float(p.power_score) for p in allies]
+        e_powers = [float(p.power_score) for p in enemies]
+        team_power_diff = sum(a_powers) - sum(e_powers)
+        max_carry_diff = (max(a_powers) if a_powers else 0.0) - (max(e_powers) if e_powers else 0.0)
+        side_roles = ("TOP", "BOTTOM", "UTILITY")
+        bot_top_power_diff = (
+            sum(float(p.power_score) for p in allies if p.role in side_roles)
+            - sum(float(p.power_score) for p in enemies if p.role in side_roles)
+        )
 
         ally_mid = game_state.active_player()
         enemy_team = "CHAOS" if game_state.ally_team == "ORDER" else "ORDER"
@@ -174,6 +194,15 @@ class ProEsportsMLModels:
             - (game_state.enemy_grubs + 2 * game_state.enemy_heralds)
         )
         gold_per_sqrt_t = est_gold_k / math.sqrt(max(t_min, 4.0))
+        alive_diff_late = float(a_alive - e_alive) * min(1.8, max(0.25, (t_min - 6.0) / 14.0))
+        dragon_soul_adv = (
+            (1.0 if game_state.ally_dragons >= 3 else 0.0)
+            + (1.0 if game_state.ally_dragons >= 4 else 0.0)
+            - (1.0 if game_state.enemy_dragons >= 3 else 0.0)
+            - (1.0 if game_state.enemy_dragons >= 4 else 0.0)
+        )
+        tower_inhib_late = (tower_diff + 3.0 * inhib_diff) * min(1.6, max(0.3, t_min / 20.0))
+        gold_x_late = est_gold_k * min(1.5, max(0.3, t_min / 22.0))
 
         vec = [
             t_min,
@@ -194,6 +223,14 @@ class ProEsportsMLModels:
             baron_diff,
             grub_herald_diff,
             gold_per_sqrt_t,
+            float(a_assists - e_assists),
+            team_power_diff,
+            max_carry_diff,
+            alive_diff_late,
+            dragon_soul_adv,
+            tower_inhib_late,
+            gold_x_late,
+            bot_top_power_diff,
         ]
         n_expected = len(self.win_prob_model.features) or len(vec)
         self.last_win_vec = list(vec)
@@ -247,8 +284,31 @@ class ProEsportsMLModels:
 
         ejg_dist, ejg_vis, ejg_miss, ejg_closing = _dist_vis_closing(enemy_jg)
         esup_dist, _, _, esup_closing = _dist_vis_closing(enemy_sup)
-        ajg_dist, _, _, _ = _dist_vis_closing(ally_jg)
-        emid_dist, _, _, _ = _dist_vis_closing(enemy_mid)
+        ajg_dist, _, _, ajg_closing = _dist_vis_closing(ally_jg)
+        emid_dist, _, _, emid_closing = _dist_vis_closing(enemy_mid)
+
+        # Count local enemies & allies within 0.26 radius of Mid + closest non-Mid enemy (catches Top roams!)
+        enemy_near_mid = 0
+        min_any_nonmid_dist = 0.95
+        for ep in game_state.enemies():
+            d_e, vis_e, _, _ = _dist_vis_closing(ep)
+            if not ep.is_dead:
+                if d_e < 0.26 and (vis_e > 0.5 or ep.role == "MIDDLE"):
+                    enemy_near_mid += 1
+                if ep.role != "MIDDLE" and d_e < min_any_nonmid_dist:
+                    min_any_nonmid_dist = d_e
+        ally_near_mid = 0
+        for ap in game_state.allies():
+            if ap.is_dead:
+                continue
+            if ally_mid and ap.champ_id == ally_mid.champ_id:
+                ally_near_mid += 1
+                continue
+            d_a, vis_a, _, _ = _dist_vis_closing(ap)
+            if d_a < 0.26 and vis_a > 0.5:
+                ally_near_mid += 1
+        mid_local_num_diff = float(enemy_near_mid - ally_near_mid)
+        ejg_power_diff = float((enemy_jg.power_score if enemy_jg else 0.0) - (ally_jg.power_score if ally_jg else 0.0))
 
         flash_up = 1.0 if (
             hud.own_flash_ready if hud is not None else (ally_mid.has_flash if ally_mid else True)
@@ -276,6 +336,11 @@ class ProEsportsMLModels:
         esup_prof = get_champion_profile(enemy_sup.champ_id, "UTILITY") if enemy_sup else get_champion_profile("Thresh", "UTILITY")
         emid_prof = get_champion_profile(enemy_mid.champ_id, "MIDDLE") if enemy_mid else get_champion_profile("Orianna", "MIDDLE")
 
+        hp_loss_x_depth = (1.0 - hp_frac) * float(mid_push_depth)
+        depth_x_no_flash = float(mid_push_depth) * (1.0 - flash_up)
+        ejg_closing_near = float(ejg_closing) / max(0.12, float(ejg_dist))
+        esup_closing_near = float(esup_closing) / max(0.12, float(esup_dist))
+
         vec = [
             t_min,
             hp_frac,
@@ -301,6 +366,16 @@ class ProEsportsMLModels:
             float(ejg_prof.gank_threat),
             float(esup_prof.roam_affinity),
             float(emid_prof.cc_setup),
+            hp_loss_x_depth,
+            depth_x_no_flash,
+            ejg_closing_near,
+            esup_closing_near,
+            float(emid_closing),
+            float(ajg_closing),
+            float(enemy_near_mid),
+            mid_local_num_diff,
+            float(min_any_nonmid_dist),
+            ejg_power_diff,
         ]
         n_expected = len(self.gank_model.features) or len(vec)
         self.last_gank_vec = list(vec)
@@ -402,18 +477,54 @@ class ProEsportsMLModels:
         elif ally_laners and all(p.is_dead for p in ally_laners):
             ally_lane_hp = 0.0
 
-        # Local numbers advantage near target lane (within 0.30 minimap radius)
+        # Local numbers advantage near target lane (both 0.30 quadrant & tight 0.18 combat radius)
         ally_near = 0
+        ally_near_tight = 0
         for ap in game_state.allies():
             pos = _champ_pos(ap, fallback=default_anchor if (ap.role in target_roles and not ap.is_dead) else None)
-            if pos is not None and math.hypot(pos[0] - tx, pos[1] - ty) < 0.30:
-                ally_near += 1
+            if pos is not None:
+                d_a = math.hypot(pos[0] - tx, pos[1] - ty)
+                if d_a < 0.30:
+                    ally_near += 1
+                if d_a < 0.18:
+                    ally_near_tight += 1
         enemy_near = 0
+        enemy_near_tight = 0
         for ep in game_state.enemies():
             pos = _champ_pos(ep, fallback=default_anchor if (ep.role in target_roles and not ep.is_dead) else None)
-            if pos is not None and math.hypot(pos[0] - tx, pos[1] - ty) < 0.30:
-                enemy_near += 1
+            if pos is not None:
+                d_e = math.hypot(pos[0] - tx, pos[1] - ty)
+                if d_e < 0.30:
+                    enemy_near += 1
+                if d_e < 0.18:
+                    enemy_near_tight += 1
         numbers_adv = float(ally_near - enemy_near)
+
+        def _closing_to_target(p: Any) -> float:
+            if p is None or p.is_dead:
+                return 0.0
+            tr = minimap.champions.get(p.champ_id)
+            if tr and tr.visible and tr.x is not None and tr.y is not None:
+                dx, dy = tx - tr.x, ty - tr.y
+                d = max(0.02, math.hypot(dx, dy))
+                return max(-0.06, min(0.06, (tr.vx * dx + tr.vy * dy) / d))
+            return 0.0
+
+        mid_closing_to_lane = _closing_to_target(ally_mid)
+        ajg_closing_to_lane = _closing_to_target(ally_jg)
+        ejg_closing_to_lane = _closing_to_target(enemy_jg)
+        emid_closing_to_lane = _closing_to_target(enemy_mid)
+
+        alive_ally_laners = [p for p in ally_laners if not p.is_dead]
+        a_lane_dists = []
+        for ap in alive_ally_laners:
+            pos = _champ_pos(ap, fallback=default_anchor)
+            if pos is not None:
+                a_lane_dists.append(math.hypot(pos[0] - tx, pos[1] - ty))
+        ally_lane_dist_to_enemy = (sum(a_lane_dists) / len(a_lane_dists)) if a_lane_dists else 0.95
+        is_bot_lane = 1.0 if lane == "BOT" else 0.0
+        emid_dead = 1.0 if (enemy_mid is not None and enemy_mid.is_dead) else 0.0
+        overext_x_ajg_prox = (1.0 - lane_wave) * max(0.0, 1.0 - ajg_dist_to_lane)
 
         lane_power_diff = sum(p.power_score for p in ally_laners) - sum(p.power_score for p in enemy_laners)
         team_kill_diff = float(
@@ -477,6 +588,16 @@ class ProEsportsMLModels:
             1.0 if mid_prof.semi_global_ult else 0.0,
             float(ally_lane_cc),
             float(enemy_lane_mob),
+            is_bot_lane,
+            emid_dead,
+            mid_closing_to_lane,
+            ajg_closing_to_lane,
+            ejg_closing_to_lane,
+            emid_closing_to_lane,
+            float(ally_lane_dist_to_enemy),
+            float(ally_near_tight),
+            float(enemy_near_tight),
+            float(overext_x_ajg_prox),
         ]
         n_expected = len(self.roam_model.features) or len(vec)
         self.last_roam_vecs[lane] = list(vec)

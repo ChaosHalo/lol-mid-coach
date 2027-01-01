@@ -62,15 +62,18 @@ def _top_k_lift(y_true: np.ndarray, scores: np.ndarray, frac: float = 0.15) -> T
     return prec * 100.0, prec / max(base, 1e-6)
 
 
-def _load_personal_experiences(exp_path: Path) -> Dict[str, Tuple[np.ndarray, np.ndarray, List[str]]]:
+def _load_personal_experiences(
+    exp_path: Path,
+    expected_dim: Optional[Dict[str, int]] = None,
+) -> Dict[str, Tuple[np.ndarray, np.ndarray, List[str]]]:
     buckets: Dict[str, Tuple[List[List[float]], List[int], List[str]]] = {
         "gank": ([], [], []),
         "roam": ([], [], []),
         "win": ([], [], []),
     }
+    dims = expected_dim or {"gank": 34, "roam": 35, "win": 26}
     if not exp_path.exists():
-        return {k: (np.zeros((0, 1), dtype=np.float32), np.zeros((0,), dtype=np.int32), []) for k in buckets}
-    expected_dim = {"gank": 24, "roam": 25, "win": 18}
+        return {k: (np.zeros((0, dims[k]), dtype=np.float32), np.zeros((0,), dtype=np.int32), []) for k in buckets}
     with exp_path.open("r", encoding="utf-8") as f:
         for line in f:
             line = line.strip()
@@ -81,7 +84,7 @@ def _load_personal_experiences(exp_path: Path) -> Dict[str, Tuple[np.ndarray, np
                 tk = str(obj.get("task", ""))
                 x = obj.get("x")
                 y = obj.get("y")
-                if tk in buckets and isinstance(x, list) and len(x) == expected_dim[tk] and y in (0, 1):
+                if tk in buckets and isinstance(x, list) and len(x) == dims[tk] and y in (0, 1):
                     buckets[tk][0].append([float(v) for v in x])
                     buckets[tk][1].append(int(y))
                     buckets[tk][2].append(str(obj.get("match_id", "m0")))
@@ -92,7 +95,7 @@ def _load_personal_experiences(exp_path: Path) -> Dict[str, Tuple[np.ndarray, np
         if xs:
             out[k] = (np.asarray(xs, dtype=np.float32), np.asarray(ys, dtype=np.int32), mids)
         else:
-            out[k] = (np.zeros((0, expected_dim[k]), dtype=np.float32), np.zeros((0,), dtype=np.int32), [])
+            out[k] = (np.zeros((0, dims[k]), dtype=np.float32), np.zeros((0,), dtype=np.int32), [])
     return out
 
 
@@ -134,19 +137,43 @@ def _batch_eval_forest(
 def _batch_predict_model(model: _CompactGBDT, X: np.ndarray) -> np.ndarray:
     if len(X) == 0:
         return np.zeros((0,), dtype=np.float64)
+    n_exp = len(model.features) or X.shape[1]
+    X_use = X[:, :n_exp]
     if model.lgb_weight >= 1.0 and model.lgb_trees:
-        tree_p = _batch_eval_forest(model.lgb_trees, model.lgb_init_score, 1.0, False, X)
+        tree_p = _batch_eval_forest(model.lgb_trees, model.lgb_init_score, 1.0, False, X_use)
     else:
-        tree_p = _batch_eval_forest(model.trees, model.init_score, model.learning_rate, model.strict_lt, X)
+        tree_p = _batch_eval_forest(model.trees, model.init_score, model.learning_rate, model.strict_lt, X_use)
         if model.lgb_weight > 0.0 and model.lgb_trees:
-            lgb_p = _batch_eval_forest(model.lgb_trees, model.lgb_init_score, 1.0, False, X)
+            lgb_p = _batch_eval_forest(model.lgb_trees, model.lgb_init_score, 1.0, False, X_use)
             tree_p = (1.0 - model.lgb_weight) * tree_p + model.lgb_weight * lgb_p
-    if model.linear_weight > 0.0 and len(model.linear_coef) == X.shape[1]:
+    if model.linear_weight > 0.0 and len(model.linear_coef) == X_use.shape[1]:
         coef = np.asarray(model.linear_coef, dtype=np.float64)
-        lin_logit = np.clip(model.linear_bias + X @ coef, -20.0, 20.0)
+        lin_logit = np.clip(model.linear_bias + X_use @ coef, -20.0, 20.0)
         lin_p = 1.0 / (1.0 + np.exp(-lin_logit))
-        return model.linear_weight * lin_p + (1.0 - model.linear_weight) * tree_p
-    return tree_p
+        prob = model.linear_weight * lin_p + (1.0 - model.linear_weight) * tree_p
+    else:
+        prob = tree_p
+    if model.cal_a != 1.0 or model.cal_b != 0.0:
+        pc = np.clip(prob, 1e-6, 1.0 - 1e-6)
+        logit = np.log(pc / (1.0 - pc))
+        return 1.0 / (1.0 + np.exp(-np.clip(model.cal_a * logit + model.cal_b, -20.0, 20.0)))
+    return prob
+
+
+def _blend_gank_hybrid(s_rule: np.ndarray, s_ml: np.ndarray, w: float, cap: float) -> np.ndarray:
+    """Mirrors live gank_model.py asymmetric safety-capped fusion bit-for-bit."""
+    bl = (1.0 - w) * s_rule + w * s_ml
+    down_cap = np.where(s_rule >= 82.0, min(cap, 24.0), cap)
+    delta = np.clip(bl - s_rule, -down_cap, cap)
+    return np.clip(s_rule + delta, 2.0, 98.0)
+
+
+def _blend_roam_hybrid(s_rule: np.ndarray, s_ml: np.ndarray, w: float, cap: float) -> np.ndarray:
+    """Mirrors live roam_advisor.py asymmetric safety-capped fusion bit-for-bit."""
+    bl = (1.0 - w) * s_rule + w * s_ml
+    down_cap = np.where(s_rule >= 88.0, min(cap, 24.0), cap)
+    delta = np.clip(bl - s_rule, -down_cap, cap)
+    return np.clip(s_rule + delta, 0.0, 100.0)
 
 
 def _precompute_model_probs(
@@ -196,15 +223,13 @@ def _eval_model_and_params(
 
     p_gank = probs["p_gank"]
     s_gank_ml = (1.0 - np.power(np.clip(1.0 - p_gank, 0.0, 1.0), 3.2)) * 100.0
-    g_blend = (1.0 - params.gank_ml_weight) * s_gank_rule + params.gank_ml_weight * s_gank_ml
-    s_gank_hyb = np.clip(s_gank_rule + np.clip(g_blend - s_gank_rule, -params.gank_ml_delta_cap, params.gank_ml_delta_cap), 2.0, 98.0)
+    s_gank_hyb = _blend_gank_hybrid(s_gank_rule, s_gank_ml, params.gank_ml_weight, params.gank_ml_delta_cap)
     gank_auc = _roc_auc_np(yg_v, s_gank_hyb)
     gank_p15, gank_lift = _top_k_lift(yg_v, s_gank_hyb, 0.15)
 
     p_roam = probs["p_roam"]
     s_roam_ml = (1.0 - np.power(np.clip(1.0 - p_roam, 0.0, 1.0), 5.0)) * 100.0
-    r_blend = (1.0 - params.roam_ml_weight) * s_roam_rule + params.roam_ml_weight * s_roam_ml
-    s_roam_hyb = np.clip(s_roam_rule + np.clip(r_blend - s_roam_rule, -params.roam_ml_delta_cap, params.roam_ml_delta_cap), 0.0, 100.0)
+    s_roam_hyb = _blend_roam_hybrid(s_roam_rule, s_roam_ml, params.roam_ml_weight, params.roam_ml_delta_cap)
     roam_auc = _roc_auc_np(yr_v, s_roam_hyb)
     roam_p15, roam_lift = _top_k_lift(yr_v, s_roam_hyb, 0.15)
 
@@ -241,10 +266,9 @@ def _optimize_fusion_params(
     s_roam_ml = (1.0 - np.power(np.clip(1.0 - p_roam, 0.0, 1.0), 5.0)) * 100.0
 
     best_gw, best_gc, best_g_obj = base_params.gank_ml_weight, base_params.gank_ml_delta_cap, -1.0
-    for w in (0.66, 0.72, 0.75, 0.78, 0.80, 0.82):
-        for cap in (26.0, 30.0, 32.0, 34.0, 35.0):
-            bl = (1.0 - w) * s_gank_rule + w * s_gank_ml
-            sc = np.clip(s_gank_rule + np.clip(bl - s_gank_rule, -cap, cap), 2.0, 98.0)
+    for w in (0.72, 0.78, 0.84, 0.88, 0.92, 0.94):
+        for cap in (30.0, 35.0, 40.0, 45.0, 48.0):
+            sc = _blend_gank_hybrid(s_gank_rule, s_gank_ml, w, cap)
             auc = _roc_auc_np(yg_v, sc)
             _, lift = _top_k_lift(yg_v, sc, 0.15)
             obj = 0.70 * auc + 0.05 * lift
@@ -252,10 +276,9 @@ def _optimize_fusion_params(
                 best_g_obj, best_gw, best_gc = obj, w, cap
 
     best_rw, best_rc, best_r_obj = base_params.roam_ml_weight, base_params.roam_ml_delta_cap, -1.0
-    for w in (0.66, 0.72, 0.75, 0.78, 0.80, 0.82):
-        for cap in (26.0, 30.0, 32.0, 34.0, 35.0):
-            bl = (1.0 - w) * s_roam_rule + w * s_roam_ml
-            sc = np.clip(s_roam_rule + np.clip(bl - s_roam_rule, -cap, cap), 0.0, 100.0)
+    for w in (0.72, 0.78, 0.84, 0.88, 0.92, 0.94):
+        for cap in (30.0, 35.0, 40.0, 45.0, 48.0):
+            sc = _blend_roam_hybrid(s_roam_rule, s_roam_ml, w, cap)
             auc = _roc_auc_np(yr_v, sc)
             _, lift = _top_k_lift(yr_v, sc, 0.15)
             obj = 0.70 * auc + 0.05 * lift
@@ -285,6 +308,9 @@ def _try_gpu_model_evolution(
         import xgboost as xgb  # noqa: F401
         import lightgbm as lgb  # noqa: F401
         from scripts.train_pro_gbdt import (
+            GANK_FEATURES,
+            ROAM_FEATURES,
+            WIN_FEATURES,
             _eval_exported_trees,
             _export_lgb_tree,
             _export_xgb_tree,
@@ -295,11 +321,11 @@ def _try_gpu_model_evolution(
         print(f"[提示] 当前 Python 环境无 GPU 训练库 ({exc})，仅执行融合参数进化", flush=True)
         return None
 
-    # Diverse regularized architecture mutation schedule per generation
+    # Diverse regularized architecture mutation schedule per generation (tuned for 1,800+ pro games & 34/35-dim features)
     mutations = [
-        {"g_depth": 5, "g_nest": 150, "g_lr": 0.032, "g_mcw": 65, "r_depth": 5, "r_nest": 150, "r_lr": 0.032, "r_mcw": 65},
-        {"g_depth": 4, "g_nest": 175, "g_lr": 0.030, "g_mcw": 40, "r_depth": 5, "r_nest": 170, "r_lr": 0.028, "r_mcw": 55},
-        {"g_depth": 6, "g_nest": 135, "g_lr": 0.028, "g_mcw": 90, "r_depth": 6, "r_nest": 135, "r_lr": 0.028, "r_mcw": 90},
+        {"g_depth": 6, "g_nest": 280, "g_lr": 0.025, "g_mcw": 70, "r_depth": 6, "r_nest": 280, "r_lr": 0.025, "r_mcw": 70},
+        {"g_depth": 5, "g_nest": 300, "g_lr": 0.024, "g_mcw": 60, "r_depth": 6, "r_nest": 240, "r_lr": 0.028, "r_mcw": 65},
+        {"g_depth": 6, "g_nest": 220, "g_lr": 0.032, "g_mcw": 65, "r_depth": 6, "r_nest": 220, "r_lr": 0.032, "r_mcw": 65},
     ]
     mut = mutations[(generation - 1) % len(mutations)]
     print(f"[模型进化] Gen {generation + 1} 候选架构变异: {mut}", flush=True)
@@ -307,20 +333,21 @@ def _try_gpu_model_evolution(
     raw_cur = json.loads(cur_model_path.read_text(encoding="utf-8"))
     new_models: Dict[str, Any] = {}
 
-    # 1) WinProb (re-fit with personal SoloQ samples weighted 8x if available)
+    # 1) WinProb (26-dim Feature Engineering 3.0 + personal SoloQ samples weighted 6x if available)
     Xw, yw, gw = pro_all["win"]
     va_w = np.isin(gw, list(val_gids))
     X_w_tr, y_w_tr = Xw[~va_w], yw[~va_w]
     Xw_p, yw_p, _ = personal["win"]
-    if len(yw_p) >= 20:
-        # Upweight real personal match outcomes 6x
+    if len(yw_p) >= 20 and Xw_p.shape[1] == X_w_tr.shape[1]:
         X_w_tr = np.concatenate([X_w_tr, np.repeat(Xw_p, 6, axis=0)], axis=0)
         y_w_tr = np.concatenate([y_w_tr, np.repeat(yw_p, 6, axis=0)], axis=0)
-    win_feats = list(raw_cur["models"]["win_prob"]["features"])
+    win_feats = list(WIN_FEATURES[: Xw.shape[1]])
     w_spec, w_auc, w_brier, _, _ = _fit_winprob_hybrid(X_w_tr, y_w_tr, Xw[va_w], yw[va_w], win_feats, use_gpu=True)
     new_models["win_prob"] = w_spec
 
     # 2) Gank & Roam XGBoost-GPU + LightGBM with sample-weighted personal SoloQ fine-tuning
+    feat_map_by_key = {"gank_risk": GANK_FEATURES, "roam_success": ROAM_FEATURES}
+
     def _fit_dual(
         key: str,
         model_key: str,
@@ -336,8 +363,7 @@ def _try_gpu_model_evolution(
         sw_tr = np.ones(len(y_tr), dtype=np.float32)
 
         Xp, yp, mids_p = personal[key]
-        if len(yp) >= 20:
-            # Keep last 25% personal matches for validation, train on first 75% with 8x personal weight!
+        if len(yp) >= 20 and Xp.shape[1] == X_tr.shape[1]:
             uniq_m = sorted(set(mids_p))
             cut = max(1, int(len(uniq_m) * 0.75))
             tr_m = set(uniq_m[:cut])
@@ -347,7 +373,7 @@ def _try_gpu_model_evolution(
                 y_tr = np.concatenate([y_tr, yp[p_tr_mask]], axis=0)
                 sw_tr = np.concatenate([sw_tr, np.full(int(p_tr_mask.sum()), 8.0, dtype=np.float32)], axis=0)
 
-        feats = list(raw_cur["models"][model_key]["features"])
+        feats = list(feat_map_by_key[model_key][: X.shape[1]])
         pos_rate = float(np.clip(y_tr.mean(), 1e-4, 1.0 - 1e-4))
         clf_x = xgb.XGBClassifier(
             n_estimators=n_est,
@@ -380,11 +406,11 @@ def _try_gpu_model_evolution(
         clf_l = lgb.LGBMClassifier(
             n_estimators=n_est,
             max_depth=depth,
-            num_leaves=min(31, max(12, (2 ** depth) - 4)),
+            num_leaves=min(48, max(16, (2 ** depth) - 6)),
             learning_rate=lr,
             subsample=0.80,
             subsample_freq=1,
-            colsample_bytree=0.78,
+            colsample_bytree=0.76,
             min_child_samples=max(60, mcw),
             reg_lambda=15.0,
             reg_alpha=1.5,
@@ -415,7 +441,7 @@ def _try_gpu_model_evolution(
             "learning_rate": 1.0,
             "val_auc": round(best_auc, 4),
             "n_samples": int(len(y_tr) + len(y_va)),
-            "trees": xgb_trees,
+            "trees": [] if best_gw >= 1.0 else xgb_trees,
         }
         if best_gw > 0.0:
             spec["lgb_trees"] = lgb_trees
@@ -431,6 +457,9 @@ def _try_gpu_model_evolution(
     new_models["roam_success"] = _fit_dual("roam", "roam_success", mut["r_depth"], mut["r_nest"], mut["r_lr"], mut["r_mcw"])
 
     meta = dict(raw_cur.get("meta") or {})
+    n_games_all = int(len(np.unique(pro_all["win"][2])))
+    meta["trained_games"] = n_games_all
+    meta["source_dataset"] = f"zauberine/lol-winprob ({n_games_all} 场 2026 Patch 16.x 职业比赛)"
     meta["evolved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
     meta["generation"] = generation + 1
     meta["personal_samples_used"] = int(len(personal["gank"][1]) + len(personal["roam"][1]) + len(personal["win"][1]))
@@ -482,7 +511,7 @@ def run_evolution_cycle(
         return {"ok": False, "error": "缺少本地职业赛基准分片 (build_cache/ml_assets/shard-*.tar)"}
 
     from scripts.eval_benchmark import _rule_gank_baseline_score, _rule_roam_baseline_score
-    from scripts.train_pro_gbdt import extract_single_shard
+    from scripts.train_pro_gbdt import extract_single_shard, select_frozen_val_gids
 
     tasks = [(str(sp), idx * 1000) for idx, sp in enumerate(shard_paths)]
     workers = min(len(tasks), max(1, (os.cpu_count() or 4) // 2))
@@ -501,8 +530,7 @@ def run_evolution_cycle(
         )
 
     pro_all = {"win": _merge("win"), "gank": _merge("gank"), "roam": _merge("roam")}
-    all_gids = np.unique(pro_all["win"][2])
-    val_gids = set(all_gids[int(len(all_gids) * 0.8) :].tolist())
+    val_gids = select_frozen_val_gids(pro_all["win"][2])
 
     mw = np.isin(pro_all["win"][2], list(val_gids))
     mg = np.isin(pro_all["gank"][2], list(val_gids))
@@ -515,7 +543,10 @@ def run_evolution_cycle(
         "roam": (Xr_v, yr_v, np.asarray([_rule_roam_baseline_score(r) for r in Xr_v], dtype=np.float64)),
     }
 
-    personal = _load_personal_experiences(DEFAULT_DATA_DIR / "experience_log.jsonl")
+    personal = _load_personal_experiences(
+        DEFAULT_DATA_DIR / "experience_log.jsonl",
+        expected_dim={k: int(pro_all[k][0].shape[1]) for k in ("gank", "roam", "win")},
+    )
     p_total = int(len(personal["gank"][1]) + len(personal["roam"][1]) + len(personal["win"][1]))
     model_path = ProEsportsMLModels.DEFAULT_MODEL_PATH
     params_path = DEFAULT_ADAPTIVE_PARAMS_PATH
@@ -525,12 +556,43 @@ def run_evolution_cycle(
     cur_params = AdaptiveParams.load(params_path)
     cur_probs = _precompute_model_probs(cur_ml, pro_val, personal)
     base_fit = _eval_model_and_params(cur_ml, cur_params, pro_val, personal, cached_probs=cur_probs)
-    is_initial_calibration = cur_params.fitness_score <= 0.0
-    if is_initial_calibration:
+    stored_score = float(cur_params.fitness_score or 0.0)
+    if stored_score <= 0.0:
         cur_params.fitness_score = base_fit["total_score"]
         cur_params.metrics = base_fit
         cur_params.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
         cur_params.save(params_path)
+    elif base_fit["total_score"] >= stored_score + 0.05:
+        # Code/guardrail-level upgrade improved live fitness over stored baseline -> verify via pytest & promote!
+        tests_ok, test_msg = (True, "skipped") if skip_pytest else _run_pytest_gatekeeper()
+        if tests_ok:
+            code_gain = round(base_fit["total_score"] - stored_score, 2)
+            cur_params.generation += 1
+            cur_params.fitness_score = base_fit["total_score"]
+            cur_params.metrics = base_fit
+            cur_params.updated_at = time.strftime("%Y-%m-%d %H:%M:%S")
+            cur_params.save(params_path)
+            entry_code = {
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "generation": cur_params.generation,
+                "status": "PROMOTED",
+                "reason": (
+                    f"代码/护栏进化 {stored_score:.2f} -> {base_fit['total_score']:.2f} (+{code_gain:.2f}) | "
+                    f"Gank {base_fit['gank_auc']:.4f} ({base_fit['gank_top15_lift']:.2f}x) / "
+                    f"Roam {base_fit['roam_auc']:.4f} ({base_fit['roam_top15_lift']:.2f}x) / "
+                    f"Win {base_fit['win_auc']:.4f} | 门禁通过 ({test_msg})"
+                ),
+                "before_score": stored_score,
+                "after_score": base_fit["total_score"],
+                "delta": code_gain,
+                "used_new_model": False,
+                "gank_auc": base_fit["gank_auc"],
+                "roam_auc": base_fit["roam_auc"],
+                "win_auc": base_fit["win_auc"],
+                "personal_samples": p_total,
+            }
+            _append_history(history_path, entry_code)
+            print(f"[代码进化晋级 Gen {cur_params.generation}] {entry_code['reason']}", flush=True)
     print(
         f"[当前基线] Gen {cur_params.generation} | 总分={base_fit['total_score']:.2f}/100 | "
         f"Gank AUC={base_fit['gank_auc']:.4f} ({base_fit['gank_top15_lift']:.2f}x) | "

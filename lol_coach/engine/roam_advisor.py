@@ -281,8 +281,22 @@ def _evaluate_lane(
             w_ml = float(ap_cfg.roam_ml_weight)
             cap = float(ap_cfg.roam_ml_delta_cap)
             blended = (1.0 - w_ml) * score + w_ml * ml_roam
-            delta = max(-cap, min(cap, blended - score))
+            # Asymmetric safety cap: preserve extreme textbook roams (rule >= 88) while letting ML lead ranking
+            down_cap = min(cap, 24.0) if score >= 88.0 else cap
+            delta = max(-down_cap, min(cap, blended - score))
             score += delta
+
+    # Physical guardrail: textbook 3v2/4v2 roam (enemy overextended + ally JG same side + dead enemy Mid + pushed mid)
+    if (
+        overextended
+        and ally_jg_nearby
+        and enemy_mid is not None
+        and enemy_mid.is_dead
+        and minimap.waves.mid >= 0.55
+        and game_state.active_vitals.hp_ratio >= 0.55
+        and game_state.game_time >= 195.0
+    ):
+        score = max(score, 72.0)
 
     final_score = round(max(0.0, min(100.0, score)), 1)
     # Semi-global Lv6 champs can also act cleanly when mid wave is pushed & enemy is slightly forward
