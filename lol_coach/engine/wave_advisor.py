@@ -51,6 +51,44 @@ def evaluate_wave_decision(
             callout="兵线未到，先站河道防入侵",
         )
 
+    # 0b) Dead or currently inside own Fountain -> give crisp leave-base macro goal, never "控线防Gank"!
+    mid_tr = minimap.champions.get(ally_mid.champ_id) if ally_mid else None
+    in_fountain = False
+    if mid_tr and mid_tr.visible and mid_tr.x is not None and mid_tr.y is not None:
+        fx, fy = (0.06, 0.94) if game_state.ally_team == "ORDER" else (0.94, 0.06)
+        in_fountain = math.hypot(mid_tr.x - fx, mid_tr.y - fy) <= 0.14
+    if (ally_mid and ally_mid.is_dead) or in_fountain:
+        if wave_clock.upcoming_objective and (wave_clock.seconds_to_objective or 999.0) <= 55.0:
+            obj = wave_clock.upcoming_objective
+            return WaveDecision(
+                action="HARD_PUSH",
+                label=f"出门直奔{obj}抢线",
+                urgency="MEDIUM",
+                wave_number=w_num,
+                is_cannon_wave=is_cannon,
+                reasons=[f"补给完毕立刻出门，{obj}即将刷新需要提前落位"],
+                callout=f"出门直接往{obj}半区靠拢抢线",
+            )
+        if best_roam is not None and best_roam.recommended:
+            return WaveDecision(
+                action="CRASH_ROAM",
+                label=f"出门联动抓{best_roam.lane_zh}",
+                urgency="MEDIUM",
+                wave_number=w_num,
+                is_cannon_wave=is_cannon,
+                reasons=[f"刚补给满状态，出门优先向{best_roam.lane_zh}半区靠拢"],
+                callout=f"满状态出门，优先靠向{best_roam.lane_zh}打联动",
+            )
+        return WaveDecision(
+            action="HARD_PUSH",
+            label="泉水补给 · 出门接中线",
+            urgency="LOW",
+            wave_number=w_num,
+            is_cannon_wave=is_cannon,
+            reasons=["当前在泉水或复活中，买完装备直接出门接中路线权"],
+            callout="买好装备直接出门接中路兵线",
+        )
+
     # 1) Critical Gank Danger -> Do not overextend to push!
     if gank.level == "CRITICAL":
         reasons.append(f"被Gank概率高达{int(gank.probability)}%，强推极易阵亡")

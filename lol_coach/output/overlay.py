@@ -704,6 +704,7 @@ class Win32ScreenOverlay:
                     "LEAN_TOP": "↖ ",
                     "LEAN_BOT": "↘ ",
                     "RECALL": "↙ ",
+                    "LEAVE_BASE": "↗ ",
                     "HOLD_MID": "● ",
                 }
                 prefix = arrow_map.get(snap.guide.move.action_type, "")

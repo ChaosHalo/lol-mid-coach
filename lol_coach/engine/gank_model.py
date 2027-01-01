@@ -130,6 +130,39 @@ def _evaluate_single_ganker(
     return 0.0, "CENTER", None
 
 
+def _is_in_ally_fountain(
+    ally_mid_track: Optional[TrackedChampion],
+    ally_team: str,
+) -> bool:
+    if not (ally_mid_track and ally_mid_track.visible and ally_mid_track.x is not None and ally_mid_track.y is not None):
+        return False
+    fx, fy = (0.06, 0.94) if ally_team == "ORDER" else (0.94, 0.06)
+    return math.hypot(ally_mid_track.x - fx, ally_mid_track.y - fy) <= 0.14
+
+
+def build_gank_callout(
+    level: str,
+    lean_label: str,
+    primary_threat: Optional[str],
+    enemy_jg_name: Optional[str] = None,
+    enemy_sup_name: Optional[str] = None,
+    jg_threat: float = 0.0,
+    sup_threat: float = 0.0,
+) -> str:
+    if level == "CRITICAL":
+        if jg_threat >= 0.45 and sup_threat >= 0.35 and enemy_jg_name and enemy_sup_name:
+            return f"高危立刻后撤！{enemy_jg_name}和{enemy_sup_name}均消失，{lean_label}"
+        if primary_threat:
+            return f"高危立刻后撤！{primary_threat}威胁极高，别过中线，{lean_label}"
+        return f"高危立刻后撤！敌方多人消失，{lean_label}"
+    if level == "HIGH":
+        who = primary_threat or "敌方野辅"
+        return f"注意防抓，{who}动向不明，先控线并{lean_label}"
+    if level == "MEDIUM":
+        return f"中等被抓风险，保持警惕并{lean_label}"
+    return "当前相对安全，可按节奏处理兵线或游走"
+
+
 def evaluate_gank_risk(
     game_state: GameState,
     minimap: MinimapSnapshot,
@@ -149,6 +182,19 @@ def evaluate_gank_risk(
     enemy_sup = game_state.get_by_role(enemy_team, "UTILITY")
 
     ally_mid_track = minimap.champions.get(ally_mid.champ_id) if ally_mid else None
+    if (ally_mid and ally_mid.is_dead) or _is_in_ally_fountain(ally_mid_track, ally_team):
+        st_txt = "当前阵亡读秒中" if (ally_mid and ally_mid.is_dead) else "当前在己方泉水补给"
+        return GankAssessment(
+            probability=2.0,
+            level="LOW",
+            lean_side="CENTER",
+            lean_label="泉水安全区",
+            primary_threat=None,
+            danger_radius_top=0.0,
+            danger_radius_bot=0.0,
+            factors=[f"{st_txt}，无被抓风险"],
+            callout=f"{st_txt}，买完装备直接按节奏出门",
+        )
     ally_jg_track = minimap.champions.get(ally_jg.champ_id) if ally_jg else None
     enemy_jg_track = minimap.champions.get(enemy_jg.champ_id) if enemy_jg else None
     enemy_sup_track = minimap.champions.get(enemy_sup.champ_id) if enemy_sup else None
@@ -351,21 +397,16 @@ def evaluate_gank_risk(
     elif sup_threat >= 0.25 and enemy_sup:
         primary_threat = f"敌方辅助 {enemy_sup.zh_name}"
 
-    # Short voice-friendly callout
-    if level == "CRITICAL":
-        if jg_threat >= 0.45 and sup_threat >= 0.35 and enemy_jg and enemy_sup:
-            callout = f"高危预警！{enemy_jg.zh_name}和{enemy_sup.zh_name}均消失，立刻后撤控线，{lean_label}"
-        elif primary_threat:
-            callout = f"防抓预警！{primary_threat}威胁极高，别过中线，{lean_label}"
-        else:
-            callout = f"高危预警！多人消失，立刻后撤，{lean_label}"
-    elif level == "HIGH":
-        who = primary_threat or "敌方野辅"
-        callout = f"注意防抓，{who}动向不明，{lean_label}"
-    elif level == "MEDIUM":
-        callout = f"中等被抓风险，保持警惕并{lean_label}"
-    else:
-        callout = "当前中路相对安全，可按节奏处理兵线"
+    # Short voice-friendly callout (always synchronized with final level)
+    callout = build_gank_callout(
+        level=level,
+        lean_label=lean_label,
+        primary_threat=primary_threat,
+        enemy_jg_name=enemy_jg.zh_name if enemy_jg else None,
+        enemy_sup_name=enemy_sup.zh_name if enemy_sup else None,
+        jg_threat=jg_threat,
+        sup_threat=sup_threat,
+    )
 
     return GankAssessment(
         probability=prob_pct,

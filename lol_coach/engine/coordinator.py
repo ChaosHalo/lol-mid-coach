@@ -13,7 +13,7 @@ from lol_coach.data.matchups import get_matchup_guide
 from lol_coach.engine.accuracy_auditor import LiveAccuracyAuditor
 from lol_coach.engine.battlefield_adapter import BattlefieldAdapter
 from lol_coach.engine.flash_tracker import ROLE_ORDER, ROLE_ZH, EnemyFlashTracker
-from lol_coach.engine.gank_model import evaluate_gank_risk
+from lol_coach.engine.gank_model import build_gank_callout, evaluate_gank_risk
 from lol_coach.engine.pro_ml_model import get_pro_ml_models
 from lol_coach.engine.roam_advisor import evaluate_roam_opportunities
 from lol_coach.engine.tactical_guide import TacticalGuideStabilizer
@@ -198,9 +198,26 @@ class CoachCoordinator:
         enemy_jg = game_state.get_by_role(enemy_team, "JUNGLE")
         ejg_alive = bool(enemy_jg is not None and not enemy_jg.is_dead)
 
-        # Only apply live gank sensitivity offset after minions spawn and when enemy JG is alive
-        bf_gank_bias = battlefield.gank_sensitivity_offset if (game_state.game_time >= 115.0 and ejg_alive) else 0.0
-        total_g_bias = g_bias + bf_gank_bias
+        # Only apply live gank sensitivity offset after minions spawn, when enemy JG is alive, and Mid is NOT in fountain/dead
+        ally_mid_now = game_state.active_player()
+        mid_tr_now = minimap_snap.champions.get(ally_mid_now.champ_id) if ally_mid_now else None
+        fx_now, fy_now = (0.06, 0.94) if game_state.ally_team == "ORDER" else (0.94, 0.06)
+        in_fountain_now = bool(
+            (ally_mid_now and ally_mid_now.is_dead)
+            or (
+                mid_tr_now
+                and mid_tr_now.visible
+                and mid_tr_now.x is not None
+                and mid_tr_now.y is not None
+                and ((mid_tr_now.x - fx_now) ** 2 + (mid_tr_now.y - fy_now) ** 2) ** 0.5 <= 0.14
+            )
+        )
+        bf_gank_bias = (
+            battlefield.gank_sensitivity_offset
+            if (game_state.game_time >= 115.0 and ejg_alive and not in_fountain_now)
+            else 0.0
+        )
+        total_g_bias = (0.0 if in_fountain_now else g_bias) + bf_gank_bias
         if total_g_bias != 0.0:
             gank.probability = round(max(2.0, min(98.0, gank.probability + total_g_bias)), 1)
             if gank.probability >= 75.0:
@@ -211,6 +228,12 @@ class CoachCoordinator:
                 gank.level = "MEDIUM"
             else:
                 gank.level = "LOW"
+            gank.callout = build_gank_callout(
+                level=gank.level,
+                lean_label=gank.lean_label,
+                primary_threat=gank.primary_threat,
+                enemy_jg_name=enemy_jg.zh_name if enemy_jg else None,
+            )
 
         total_top_bias = top_bias + battlefield.roam_top_offset
         if total_top_bias != 0.0:
@@ -266,6 +289,8 @@ class CoachCoordinator:
             best_roam=best_roam,
             hud=hud_snap,
             ai_advice=ai_advice,
+            minimap_frame=minimap_frame,
+            battlefield=battlefield,
         )
 
         alerts = flash_alerts + self._generate_alerts(game_state.game_time, gank, wave_decision, best_roam, wave_clock)

@@ -165,3 +165,76 @@ def test_guide_stabilizer_prevents_arrow_jitter_and_river_ward_pingpong() -> Non
     assert g_crit is not None
     assert g_crit.move.color == "red"
     assert "高危立刻后撤" in g_crit.move.label
+
+
+def test_unified_zero_contradiction_banner_and_smart_non_repetitive_wards() -> None:
+    import cv2
+    import numpy as np
+    from lol_coach.engine.tactical_guide import TacticalGuideStabilizer
+    from lol_coach.models import AITacticalAdvice, GankAssessment, RoamOpportunity, WaveDecision
+
+    demo = DemoScenarioProvider(size=280, demo_champion="Kled")
+    stab = TacticalGuideStabilizer(move_hold_sec=4.0, ward_hold_sec=8.0)
+
+    # 1) HIGH gank + FREEZE_HOLD wave must NEVER emit a contradictory ROAM_BOT arrow!
+    gs1, _ = demo.build_at_time(300.0)
+    gs1.next_drake_time = 600.0
+    gs1.next_grubs_time = 600.0
+    ap = gs1.active_player()
+    assert ap is not None
+    ap.ward_score = 4.0
+    ap.items = ["多兰之戒", "法穿鞋", "巫妖之祸", "影焰", "风暴狂涌", "帽子"]
+    ap.has_control_ward = False
+    mm1 = MinimapSnapshot(
+        game_time=300.0,
+        champions={"Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.50, y=0.50)},
+        waves=LaneWavePositions(top=0.5, mid=0.5, bot=0.5),
+    )
+    gk_hi = GankAssessment(
+        probability=66.0, level="HIGH", lean_side="TOP", lean_label="靠上半区站位",
+        primary_threat="敌方打野 莉莉娅", danger_radius_top=0.0, danger_radius_bot=0.45,
+    )
+    wv_freeze = WaveDecision("FREEZE_HOLD", "控线防 Gank", "HIGH", 9, False)
+    roam_bot = RoamOpportunity("BOT", "下路", 82.0, True, False, True)
+    # Stale AI advice recommending an item the player ALREADY owns ('巫妖之祸') must be filtered out!
+    stale_ai = AITacticalAdvice(game_time=295.0, priority_call="推线回城更新巫妖之祸", confidence=85)
+
+    g1 = stab.update(gs1, mm1, compute_wave_clock(gs1), gk_hi, wv_freeze, roam_bot, ai_advice=stale_ai)
+    assert g1.move.action_type == "LEAN_TOP"
+    assert "抓下" not in g1.banner_line1
+    assert "巫妖之祸" not in g1.banner_line2
+    # 6-slot full bag with no control ward -> NEVER recommends CONTROL ward!
+    assert all(w.ward_type != "CONTROL" for w in g1.wards)
+    assert len(g1.wards) == 1
+    first_ward_name = g1.wards[0].name
+
+    # 2) Player places that ward (ward_score jumps 4.0 -> 5.2) -> spot is IMMEDIATELY suppressed!
+    gs2, _ = demo.build_at_time(306.0)
+    gs2.next_drake_time = 600.0
+    gs2.next_grubs_time = 600.0
+    ap2 = gs2.active_player()
+    assert ap2 is not None
+    ap2.ward_score = 5.2
+    ap2.items = list(ap.items)
+    ap2.has_control_ward = False
+    g2 = stab.update(gs2, mm1, compute_wave_clock(gs2), gk_hi, wv_freeze, None)
+    assert all(w.name != first_ward_name for w in g2.wards)
+
+    # 3) Live minimap already has a bright green ally ward at (0.55, 0.55) -> visually detected & skipped!
+    mm_img = np.full((280, 280, 3), (30, 35, 32), dtype=np.uint8)
+    cv2.circle(mm_img, (int(0.55 * 280), int(0.55 * 280)), 6, (40, 240, 50), -1)  # vivid green ally ward
+    g_vis = evaluate_tactical_guide(gs1, mm1, compute_wave_clock(gs1), gk_hi, wv_freeze, None, minimap_frame=mm_img)
+    assert all(w.name != "下河道草丛" for w in g_vis.wards)
+
+    # 4) Fountain guard: standing in fountain (0.05, 0.94) -> LOW gank risk, LEAVE_BASE move, ZERO ward nagging!
+    mm_fount = MinimapSnapshot(
+        game_time=310.0,
+        champions={"Kled": TrackedChampion("Kled", "克烈", "ORDER", "MIDDLE", visible=True, x=0.05, y=0.94)},
+        waves=LaneWavePositions(top=0.5, mid=0.5, bot=0.5),
+    )
+    gk_f = evaluate_gank_risk(gs2, mm_fount)
+    assert gk_f.level == "LOW" and gk_f.probability <= 5.0
+    wv_f = evaluate_wave_decision(gs2, mm_fount, compute_wave_clock(gs2), gk_f, None)
+    g_f = evaluate_tactical_guide(gs2, mm_fount, compute_wave_clock(gs2), gk_f, wv_f, None)
+    assert g_f.move.action_type == "LEAVE_BASE"
+    assert g_f.wards == []

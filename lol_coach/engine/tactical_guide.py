@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import math
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
+
+import cv2
+import numpy as np
 
 from lol_coach.data.champions import get_champion_profile
 from lol_coach.models import (
     AITacticalAdvice,
+    BattlefieldState,
     GankAssessment,
     GameState,
     HUDSnapshot,
@@ -35,6 +39,139 @@ def _ally_mid_origin(game_state: GameState, minimap: MinimapSnapshot) -> Tuple[f
     return _side_pt((0.48, 0.52), game_state.ally_team)
 
 
+def _is_in_fountain(origin: Tuple[float, float], ally_team: str) -> bool:
+    fx, fy = (0.06, 0.94) if ally_team == "ORDER" else (0.94, 0.06)
+    return math.hypot(origin[0] - fx, origin[1] - fy) <= 0.14
+
+
+def _spot_already_has_ally_ward(
+    minimap_frame: Optional[np.ndarray],
+    x_norm: float,
+    y_norm: float,
+) -> bool:
+    """Detect if an ally stealth ward (bright green/cyan icon) or control ward (bright pink/magenta icon)
+    is already visibly placed right at (x_norm, y_norm) on the live minimap frame."""
+    if minimap_frame is None or minimap_frame.size == 0 or minimap_frame.ndim != 3:
+        return False
+    h, w = minimap_frame.shape[:2]
+    if h < 100 or w < 100:
+        return False
+    cx, cy = int(round(x_norm * w)), int(round(y_norm * h))
+    rad = max(7, int(round(min(h, w) * 0.032)))
+    x1, y1 = max(0, cx - rad), max(0, cy - rad)
+    x2, y2 = min(w, cx + rad), min(h, cy + rad)
+    if (x2 - x1) < 8 or (y2 - y1) < 8:
+        return False
+    patch = minimap_frame[y1:y2, x1:x2]
+    hsv = cv2.cvtColor(patch, cv2.COLOR_BGR2HSV)
+    # Ally stealth ward icon: vivid green-cyan dot (H 42..92, S>=135, V>=150)
+    green_px = int(np.count_nonzero((hsv[:, :, 0] >= 42) & (hsv[:, :, 0] <= 92) & (hsv[:, :, 1] >= 135) & (hsv[:, :, 2] >= 150)))
+    # Ally control ward icon: vivid pink/magenta dot (H 138..172, S>=120, V>=150)
+    pink_px = int(np.count_nonzero((hsv[:, :, 0] >= 138) & (hsv[:, :, 0] <= 172) & (hsv[:, :, 1] >= 120) & (hsv[:, :, 2] >= 150)))
+    return green_px >= 9 or pink_px >= 9
+
+
+def _is_fresh_non_stale_ai(
+    ai_advice: Optional[AITacticalAdvice],
+    game_state: GameState,
+) -> bool:
+    """Reject stale (>50s old) or self-contradictory AI callouts (e.g. telling you to buy an item you already own)."""
+    if ai_advice is None or ai_advice.error or not ai_advice.priority_call:
+        return False
+    age = float(game_state.game_time) - float(ai_advice.game_time)
+    if age > 50.0 or age < -10.0:
+        return False
+    call = ai_advice.priority_call
+    ally_mid = game_state.active_player()
+    # Reject stale "update/buy <Item>" advice when the player ALREADY owns that item!
+    if ally_mid and ally_mid.items and any(k in call for k in ("买", "更新", "补出", "做")):
+        for owned in ally_mid.items:
+            if len(owned) >= 3 and owned in call:
+                return False
+    # Reject unlearned-ult hallucination
+    if not game_state.is_ult_learned():
+        if any(w in call for w in ("开大", "跳大", "大荒星陨", "英雄登场")) and not any(
+            nw in call for nw in ("未学", "没大", "别开大", "无大")
+        ):
+            return False
+    return True
+
+
+def _build_unified_banners(
+    game_state: GameState,
+    mid_prof_zh: str,
+    gank: GankAssessment,
+    wave: WaveDecision,
+    move: MoveGuidance,
+    wards: List[WardSpot],
+    best_roam: Optional[RoamOpportunity],
+    ai_advice: Optional[AITacticalAdvice],
+    battlefield: Optional[BattlefieldState] = None,
+) -> Tuple[str, str]:
+    """Produce a single, crystal-clear, zero-contradiction 2-line HUD banner.
+
+    Line 1 = ONE unmistakable primary command (never simultaneously yelling 'freeze' and 'roam'!).
+    Line 2 = ONE actionable detail: either an un-warded spot that actually needs vision now,
+             OR fresh AI tactical callout / key evidence (no repetitive ward nagging!).
+    """
+    mode_tag = "实时" if game_state.source == "live" else ("录像" if game_state.source == "video" else "演示")
+    sec_i = max(0, int(game_state.game_time))
+    clock_str = f"{sec_i // 60:02d}:{sec_i % 60:02d}"
+    lv_num = game_state.effective_active_level()
+    header = f"[{mode_tag} {clock_str} {mid_prof_zh}Lv.{lv_num}]"
+
+    # Unified single primary directive (Line 1)
+    if move.action_type == "LEAVE_BASE":
+        line1 = f"{header} ▶ {move.label}"
+    elif gank.level == "CRITICAL":
+        who = (gank.primary_threat or "敌方野辅").replace("敌方打野 ", "").replace("敌方辅助 ", "")
+        line1 = f"{header} ⚠ 高危{int(gank.probability)}%防{who} → 立刻后撤 · {gank.lean_label}"
+    elif move.action_type in ("ROAM_TOP", "ROAM_BOT") and best_roam is not None:
+        line1 = f"{header} ▶ 抓{best_roam.lane_zh}({int(best_roam.score)}分) → {move.label}"
+    elif move.action_type in ("OBJECTIVE_TOP", "OBJECTIVE_BOT"):
+        line1 = f"{header} ▶ {move.label}（{wave.label}）"
+    elif move.action_type == "RECALL":
+        gold = int(game_state.active_vitals.current_gold)
+        line1 = f"{header} ▶ {move.label}（{gold}g）"
+    elif gank.level == "HIGH":
+        who = (gank.primary_threat or "敌方野辅").replace("敌方打野 ", "").replace("敌方辅助 ", "")
+        line1 = f"{header} ⚠ 防抓{int(gank.probability)}%({who}) → 控线 · {gank.lean_label}"
+    else:
+        bf_tag = f" · {battlefield.regime_zh}" if (battlefield and battlefield.regime != "EVEN_LANING") else ""
+        line1 = f"{header} ▶ {wave.label} → {move.label}{bf_tag}"
+
+    # Secondary crisp actionable detail (Line 2)
+    ally_mid = game_state.active_player()
+    has_cward_bag = bool(ally_mid and ally_mid.has_control_ward)
+    primary_ward = wards[0] if wards else None
+    ward_tag = ""
+    if primary_ward is not None:
+        wtype_txt = (
+            "包里有真眼!"
+            if (primary_ward.ward_type == "CONTROL" and has_cward_bag)
+            else ("真眼" if primary_ward.ward_type == "CONTROL" else "饰品眼")
+        )
+        ward_tag = f"👁 {primary_ward.name}({wtype_txt})"
+
+    fresh_ai = _is_fresh_non_stale_ai(ai_advice, game_state)
+    # Pick the single sharpest concrete reason (prefer Jungle ETA / Roam reason / Wave reason)
+    eta_factor = next((f for f in (gank.factors or []) if "野区路径推演" in f), "")
+    if fresh_ai and ai_advice is not None:
+        line2 = f"AI: {ai_advice.priority_call}" + (f"  |  {ward_tag}" if ward_tag else "")
+    elif ward_tag and primary_ward is not None:
+        line2 = f"{ward_tag} — {primary_ward.reason}"
+    elif eta_factor:
+        line2 = eta_factor
+    elif move.action_type in ("ROAM_TOP", "ROAM_BOT") and best_roam is not None and best_roam.reasons:
+        line2 = f"依据: {'；'.join(best_roam.reasons[:2])}"
+    elif gank.factors:
+        line2 = f"依据: {gank.factors[0]}"
+    else:
+        line2 = wave.reasons[0] if wave.reasons else gank.callout
+
+    return line1, line2
+
+
 def evaluate_tactical_guide(
     game_state: GameState,
     minimap: MinimapSnapshot,
@@ -46,12 +183,16 @@ def evaluate_tactical_guide(
     ai_advice: Optional[AITacticalAdvice] = None,
     preferred_ward_side: Optional[str] = None,
     origin_override: Optional[Tuple[float, float]] = None,
+    suppressed_ward_names: Optional[Set[str]] = None,
+    minimap_frame: Optional[np.ndarray] = None,
+    battlefield: Optional[BattlefieldState] = None,
 ) -> TacticalGuide:
-    """Compute exact on-minimap movement arrows, semi-global R launch spots, and optimal ward placements."""
+    """Compute unified, zero-contradiction movement guidance and non-repetitive ward recommendations."""
     ally_team = game_state.ally_team
     ally_mid = game_state.active_player()
     mid_prof = get_champion_profile(ally_mid.champ_id, "MIDDLE") if ally_mid else get_champion_profile("Pantheon", "MIDDLE")
     origin = origin_override if origin_override is not None else _ally_mid_origin(game_state, minimap)
+    suppressed = suppressed_ward_names or set()
 
     r_state = hud.abilities.get("R") if hud is not None else None
     r_ready = bool(
@@ -61,21 +202,72 @@ def evaluate_tactical_guide(
         and not (r_state is not None and r_state.status in ("UNLEARNED", "ON_COOLDOWN"))
     )
 
+    in_fountain = bool((ally_mid and ally_mid.is_dead) or _is_in_fountain(origin, ally_team))
+
     # ------------------------------------------------------------------
-    # 1) Movement / Rotation Guidance (where to walk or launch R!)
+    # 1) Unified Single-Action Movement Guidance (100% aligned with Gank & Wave!)
     # ------------------------------------------------------------------
-    if gank.level == "CRITICAL":
+    if in_fountain:
+        mid_pt = _side_pt((0.48, 0.52), ally_team)
+        if wave_clock.upcoming_objective == "小龙" and (wave_clock.seconds_to_objective or 999.0) <= 55.0:
+            move = MoveGuidance(
+                action_type="LEAVE_BASE",
+                label="泉水出门 → 直接靠下河道抢小龙先手",
+                color="green",
+                waypoints=[origin, (0.60, 0.65), (0.66, 0.70)],
+            )
+        elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and (wave_clock.seconds_to_objective or 999.0) <= 55.0:
+            move = MoveGuidance(
+                action_type="LEAVE_BASE",
+                label=f"泉水出门 → 直接靠上河道抢{wave_clock.upcoming_objective}",
+                color="green",
+                waypoints=[origin, (0.38, 0.36), (0.34, 0.30)],
+            )
+        elif best_roam is not None and best_roam.recommended:
+            dst = (0.20, 0.22) if best_roam.lane == "TOP" else (0.78, 0.80)
+            move = MoveGuidance(
+                action_type="LEAVE_BASE",
+                label=f"泉水出门 → 靠向{best_roam.lane_zh}半区打联动",
+                color="green",
+                waypoints=[origin, dst],
+            )
+        else:
+            move = MoveGuidance(
+                action_type="LEAVE_BASE",
+                label="泉水出门 → 直奔中路接兵线",
+                color="cyan",
+                waypoints=[origin, mid_pt],
+            )
+    elif gank.level == "CRITICAL":
         safe_back = _side_pt((0.39, 0.61), ally_team)
         if gank.lean_side == "TOP":
-            safe_back = (max(0.28, origin[0] - 0.08), max(0.32, origin[1] - 0.06)) if ally_team == "ORDER" else (min(0.72, origin[0] + 0.02), max(0.28, origin[1] - 0.08))
+            safe_back = (
+                (max(0.28, origin[0] - 0.08), max(0.32, origin[1] - 0.06))
+                if ally_team == "ORDER"
+                else (min(0.72, origin[0] + 0.02), max(0.28, origin[1] - 0.08))
+            )
         elif gank.lean_side == "BOT":
-            safe_back = (min(0.64, origin[0] + 0.04), min(0.68, origin[1] + 0.08)) if ally_team == "ORDER" else (min(0.72, origin[0] + 0.08), min(0.68, origin[1] + 0.06))
+            safe_back = (
+                (min(0.64, origin[0] + 0.04), min(0.68, origin[1] + 0.08))
+                if ally_team == "ORDER"
+                else (min(0.72, origin[0] + 0.08), min(0.68, origin[1] + 0.06))
+            )
         move = MoveGuidance(
             action_type="LEAN_TOP" if gank.lean_side == "TOP" else ("LEAN_BOT" if gank.lean_side == "BOT" else "HOLD_MID"),
             label=f"高危立刻后撤 · {gank.lean_label}",
             color="red",
             waypoints=[origin, safe_back],
         )
+    elif gank.level == "HIGH" and wave.action in ("FREEZE_HOLD", "PLAY_SAFE"):
+        # CRITICAL FIX: Never contradict "控线防Gank" with a green roam arrow into fog!
+        if gank.lean_side == "TOP":
+            dst = (max(0.32, origin[0] - 0.08), max(0.32, origin[1] - 0.08))
+            move = MoveGuidance("LEAN_TOP", "防抓控线 · 靠上半区站位", "gold", [origin, dst])
+        elif gank.lean_side == "BOT":
+            dst = (min(0.68, origin[0] + 0.08), min(0.68, origin[1] + 0.08))
+            move = MoveGuidance("LEAN_BOT", "防抓控线 · 靠下半区站位", "gold", [origin, dst])
+        else:
+            move = MoveGuidance("HOLD_MID", "防抓控线 · 靠己方塔前修兵", "gold", [origin, _side_pt((0.44, 0.56), ally_team)])
     elif wave.action == "CRASH_RECALL":
         base_pt = _side_pt((0.32, 0.68), ally_team)
         move = MoveGuidance(
@@ -109,14 +301,14 @@ def evaluate_tactical_guide(
                 waypoints=[origin, river_mid, target_lane],
                 ult_launch_point=ult_pt,
             )
-    elif wave_clock.upcoming_objective in ("小龙",) and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 42.0:
+    elif wave_clock.upcoming_objective == "小龙" and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 45.0:
         move = MoveGuidance(
             action_type="OBJECTIVE_BOT",
             label="推线靠下河道抢小龙先手",
             color="green",
             waypoints=[origin, (0.60, 0.62), (0.66, 0.70)],
         )
-    elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 42.0:
+    elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 45.0:
         move = MoveGuidance(
             action_type="OBJECTIVE_TOP",
             label=f"推线靠上河道抢{wave_clock.upcoming_objective}先手",
@@ -146,213 +338,127 @@ def evaluate_tactical_guide(
         )
 
     # ------------------------------------------------------------------
-    # 2) Context-Aware Mid-Lane Ward Placement Recommendations (1-2 spots)
+    # 2) Smart, Phase-Aware, Inventory-Aware, Non-Repetitive Ward Spots
     # ------------------------------------------------------------------
+    candidates: List[WardSpot] = []
+    t = float(game_state.game_time)
+    has_cward = bool(ally_mid and ally_mid.has_control_ward)
+    # Six non-trinket items full & no Control Ward in bag -> player CANNOT hold/place a Control Ward!
+    full_bag_no_cward = bool(ally_mid and len(ally_mid.items) >= 6 and not has_cward)
+    is_obj_contest = bool(
+        wave_clock.upcoming_objective in ("小龙", "巢虫", "峡谷先锋", "大龙")
+        and wave_clock.seconds_to_objective is not None
+        and wave_clock.seconds_to_objective <= 50.0
+    )
+
+    if not in_fountain:
+        enemy_raptors = _side_pt((0.56, 0.45), ally_team)    # 敌方 F6 入口眼
+        enemy_blue_ent = _side_pt((0.63, 0.34), ally_team)   # 敌方蓝区路口深眼
+        enemy_red_cross = _side_pt((0.68, 0.54), ally_team)  # 敌方下半野区十字路口
+        top_pixel_bush = (0.43, 0.41)                        # 上河道像素草
+        bot_pixel_bush = (0.57, 0.59)                        # 下河道像素草
+        top_side_bush = (0.45, 0.45)                         # 中路上河道草
+        bot_side_bush = (0.55, 0.55)                         # 中路下河道草
+        ally_top_flank = _side_pt((0.40, 0.50), ally_team)   # 己方上半区防绕后
+        ally_bot_flank = _side_pt((0.50, 0.60), ally_team)   # 己方下半区防绕后
+
+        # Priority 1: Objective-specific vision (Drake / Voidgrubs / Herald / Baron)
+        if wave_clock.upcoming_objective == "小龙" and is_obj_contest:
+            candidates.append(WardSpot(bot_pixel_bush[0], bot_pixel_bush[1], "下河道像素草", "CONTROL", 1, "小龙即将刷新，控下河道视野"))
+            candidates.append(WardSpot(0.69, 0.66, "龙坑入口眼", "STEALTH", 2, "提前侦测敌方野辅进龙坑"))
+        elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋", "大龙") and is_obj_contest:
+            candidates.append(WardSpot(top_pixel_bush[0], top_pixel_bush[1], "上河道像素草", "CONTROL", 1, f"{wave_clock.upcoming_objective}快刷，控上河道"))
+            candidates.append(WardSpot(0.31, 0.34, "龙坑/巢虫口眼", "STEALTH", 2, "防敌方偷资源或河道埋伏"))
+        # Priority 2: Mid/Late Game (>= 15 min) -> shift from Laning side-bushes to Deep Jungle & River Objectives!
+        elif t >= 900.0:
+            if move.action_type == "ROAM_BOT" or (battlefield and battlefield.carry_lane == "BOTTOM"):
+                candidates.append(WardSpot(0.69, 0.66, "小龙河道口深眼", "STEALTH", 1, "中后期抓下/控龙前封锁敌方下半区视野"))
+                candidates.append(WardSpot(enemy_red_cross[0], enemy_red_cross[1], "敌方野区十字眼", "STEALTH", 2, "侦测敌方转线抓单动向"))
+            else:
+                candidates.append(WardSpot(0.31, 0.34, "大龙河道口深眼", "STEALTH", 1, "中后期防大龙区埋伏与抓单"))
+                candidates.append(WardSpot(enemy_blue_ent[0], enemy_blue_ent[1], "敌方野区路口深眼", "STEALTH", 2, "掌握敌方转线与绕后位置"))
+        # Priority 3: High/Critical gank threat during laning
+        elif gank.level in ("HIGH", "CRITICAL"):
+            danger_diff = gank.danger_radius_top - gank.danger_radius_bot
+            if danger_diff >= 0.12:
+                threat_side = "TOP"
+            elif danger_diff <= -0.12:
+                threat_side = "BOT"
+            elif preferred_ward_side in ("TOP", "BOT"):
+                threat_side = preferred_ward_side
+            else:
+                threat_side = "TOP" if gank.danger_radius_top >= gank.danger_radius_bot else "BOT"
+
+            if threat_side == "TOP":
+                candidates.append(WardSpot(top_side_bush[0], top_side_bush[1], "上河道草丛", "STEALTH", 1, "敌方上半区威胁大，补上河道防抓眼"))
+                candidates.append(WardSpot(ally_top_flank[0], ally_top_flank[1], "己方上侧翼真眼", "CONTROL", 2, "防打野绕后强抓"))
+            else:
+                candidates.append(WardSpot(bot_side_bush[0], bot_side_bush[1], "下河道草丛", "STEALTH", 1, "敌方下半区/辅助威胁大，补下河道眼"))
+                candidates.append(WardSpot(ally_bot_flank[0], ally_bot_flank[1], "己方下侧翼真眼", "CONTROL", 2, "防敌方下路野辅联动游中"))
+        # Priority 4: Early game (1:15 - 3:45) -> Classic Mid Raptor Ward!
+        elif t < 225.0:
+            candidates.append(WardSpot(enemy_raptors[0], enemy_raptors[1], "敌方F6入口眼", "STEALTH", 1, "中单前期神眼：看穿敌方打野半区动向"))
+            danger_diff = gank.danger_radius_top - gank.danger_radius_bot
+            early_side = (
+                "TOP" if danger_diff >= 0.14
+                else ("BOT" if danger_diff <= -0.14 else (preferred_ward_side if preferred_ward_side in ("TOP", "BOT") else "TOP"))
+            )
+            pix = top_pixel_bush if early_side == "TOP" else bot_pixel_bush
+            pix_name = "上河道像素草" if early_side == "TOP" else "下河道像素草"
+            candidates.append(WardSpot(pix[0], pix[1], pix_name, "STEALTH", 2, "覆盖河蟹与打野过河路线"))
+        # Priority 5: Mid wave pushed safely -> Deep Jungle Ward
+        elif minimap.waves.mid >= 0.58 and gank.level == "LOW":
+            candidates.append(WardSpot(enemy_raptors[0], enemy_raptors[1], "敌方F6深眼", "STEALTH", 1, "趁推完线安全做深眼，提前15s看穿打野"))
+            candidates.append(WardSpot(enemy_blue_ent[0], enemy_blue_ent[1], "敌方野区路口深眼", "STEALTH", 2, "监控敌方打野刷野与支援路径"))
+        else:
+            bal_side = (
+                gank.lean_side
+                if gank.lean_side in ("TOP", "BOT")
+                else (preferred_ward_side if preferred_ward_side in ("TOP", "BOT") else "TOP")
+            )
+            if bal_side == "TOP":
+                candidates.append(WardSpot(top_pixel_bush[0], top_pixel_bush[1], "上河道像素草", "CONTROL", 1, "控上半区视野保站位"))
+            else:
+                candidates.append(WardSpot(bot_pixel_bush[0], bot_pixel_bush[1], "下河道像素草", "CONTROL", 1, "控下半区视野保站位"))
+            candidates.append(WardSpot(enemy_raptors[0], enemy_raptors[1], "敌方F6入口眼", "STEALTH", 2, "监控敌方打野进出中路"))
+
+    # Filter out:
+    # 1) Control Wards when player has 6 full item slots (can't even buy/place a Control Ward!)
+    # 2) Spots recently warded or display-snoozed (suppressed_ward_names)
+    # 3) Spots where a live ally green/pink ward icon is ALREADY visible on the minimap!
     wards: List[WardSpot] = []
-    t = game_state.game_time
+    for wd in candidates:
+        if wd.ward_type == "CONTROL" and full_bag_no_cward:
+            # Convert primary objective spot to Stealth instead of recommending an impossible Control Ward
+            if wd.priority == 1 and is_obj_contest:
+                wd = WardSpot(wd.x, wd.y, wd.name, "STEALTH", wd.priority, wd.reason)
+            else:
+                continue
+        if wd.name in suppressed:
+            continue
+        if _spot_already_has_ally_ward(minimap_frame, wd.x, wd.y):
+            continue
+        wards.append(wd)
 
-    # Key canonical Summoner's Rift Mid ward coordinates (ORDER / Blue perspective, auto-mirrored for Red)
-    enemy_raptors = _side_pt((0.56, 0.45), ally_team)   # 敌方 F6 入口神眼
-    enemy_blue_ent = _side_pt((0.63, 0.34), ally_team)  # 敌方蓝区路口深眼
-    top_pixel_bush = (0.43, 0.41)                       # 上河道像素草
-    bot_pixel_bush = (0.57, 0.59)                       # 下河道像素草
-    top_side_bush = (0.45, 0.45)                        # 中路上河道草
-    bot_side_bush = (0.55, 0.55)                        # 中路下河道草
-    ally_top_flank = _side_pt((0.40, 0.50), ally_team)  # 己方上半区防绕后真眼
-    ally_bot_flank = _side_pt((0.50, 0.60), ally_team)  # 己方下半区防绕后真眼
+    # Reduce minimap clutter: show max 1 primary ward normally (2 only during objective contest)
+    max_wards = 2 if is_obj_contest else 1
+    wards = wards[:max_wards]
 
-    # Priority 1: Objective-specific vision
-    if wave_clock.upcoming_objective == "小龙" and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 50.0:
-        wards.append(
-            WardSpot(
-                x=bot_pixel_bush[0],
-                y=bot_pixel_bush[1],
-                name="下河道像素草",
-                ward_type="CONTROL",
-                priority=1,
-                reason="小龙即将刷新，真眼控下河道视野",
-            )
-        )
-        wards.append(
-            WardSpot(
-                x=0.69,
-                y=0.66,
-                name="龙坑入口眼",
-                ward_type="STEALTH",
-                priority=2,
-                reason="提前侦测敌方野辅进龙坑动向",
-            )
-        )
-    elif wave_clock.upcoming_objective in ("巢虫", "峡谷先锋") and wave_clock.seconds_to_objective is not None and wave_clock.seconds_to_objective <= 50.0:
-        wards.append(
-            WardSpot(
-                x=top_pixel_bush[0],
-                y=top_pixel_bush[1],
-                name="上河道像素草",
-                ward_type="CONTROL",
-                priority=1,
-                reason=f"{wave_clock.upcoming_objective}快刷，真眼控上河道",
-            )
-        )
-        wards.append(
-            WardSpot(
-                x=0.31,
-                y=0.34,
-                name="巢虫坑口眼",
-                ward_type="STEALTH",
-                priority=2,
-                reason="防敌方偷资源或先手蹲伏",
-            )
-        )
-    # Priority 2: High/Critical gank threat -> ward the threatened flank (using sticky deadband side!)
-    elif gank.level in ("HIGH", "CRITICAL"):
-        danger_diff = gank.danger_radius_top - gank.danger_radius_bot
-        if danger_diff >= 0.12:
-            threat_side = "TOP"
-        elif danger_diff <= -0.12:
-            threat_side = "BOT"
-        elif preferred_ward_side in ("TOP", "BOT"):
-            threat_side = preferred_ward_side
-        else:
-            threat_side = "TOP" if gank.danger_radius_top >= gank.danger_radius_bot else "BOT"
-
-        if threat_side == "TOP":
-            wards.append(
-                WardSpot(
-                    x=top_side_bush[0],
-                    y=top_side_bush[1],
-                    name="上河道草丛",
-                    ward_type="STEALTH",
-                    priority=1,
-                    reason="敌方上半区威胁大，补上河道防抓眼",
-                )
-            )
-            wards.append(
-                WardSpot(
-                    x=ally_top_flank[0],
-                    y=ally_top_flank[1],
-                    name="己方上侧翼真眼",
-                    ward_type="CONTROL",
-                    priority=2,
-                    reason="防打野绕F6/后侧强抓",
-                )
-            )
-        else:
-            wards.append(
-                WardSpot(
-                    x=bot_side_bush[0],
-                    y=bot_side_bush[1],
-                    name="下河道草丛",
-                    ward_type="STEALTH",
-                    priority=1,
-                    reason="敌方下半区/辅助威胁大，补下河道眼",
-                )
-            )
-            wards.append(
-                WardSpot(
-                    x=ally_bot_flank[0],
-                    y=ally_bot_flank[1],
-                    name="己方下侧翼真眼",
-                    ward_type="CONTROL",
-                    priority=2,
-                    reason="防敌方下路野辅联动游中",
-                )
-            )
-    # Priority 3: Early game (1:15 - 3:45) -> Classic Mid Raptor Ward!
-    elif t < 225.0:
-        wards.append(
-            WardSpot(
-                x=enemy_raptors[0],
-                y=enemy_raptors[1],
-                name="敌方F6入口眼",
-                ward_type="STEALTH",
-                priority=1,
-                reason="中单前期神眼：直接看穿敌方打野半区动向",
-            )
-        )
-        danger_diff = gank.danger_radius_top - gank.danger_radius_bot
-        if danger_diff >= 0.14:
-            early_side = "TOP"
-        elif danger_diff <= -0.14:
-            early_side = "BOT"
-        elif preferred_ward_side in ("TOP", "BOT"):
-            early_side = preferred_ward_side
-        else:
-            early_side = "TOP"
-        pix = top_pixel_bush if early_side == "TOP" else bot_pixel_bush
-        pix_name = "上河道像素草" if early_side == "TOP" else "下河道像素草"
-        wards.append(
-            WardSpot(
-                x=pix[0],
-                y=pix[1],
-                name=pix_name,
-                ward_type="STEALTH",
-                priority=2,
-                reason="覆盖河蟹与打野过河路线",
-            )
-        )
-    # Priority 4: Mid wave pushed safely -> Deep Jungle Ward + Control Ward on lean side
-    elif minimap.waves.mid >= 0.58 and gank.level == "LOW":
-        wards.append(
-            WardSpot(
-                x=enemy_raptors[0],
-                y=enemy_raptors[1],
-                name="敌方F6深眼",
-                ward_type="STEALTH",
-                priority=1,
-                reason="趁推完线安全做深眼，提前15秒掌握打野位置",
-            )
-        )
-        wards.append(
-            WardSpot(
-                x=enemy_blue_ent[0],
-                y=enemy_blue_ent[1],
-                name="敌方野区路口深眼",
-                ward_type="STEALTH",
-                priority=2,
-                reason="监控敌方打野刷野与支援路径",
-            )
-        )
-    else:
-        # Balanced default: keep river pixel bush steady using sticky side instead of flipping on CENTER!
-        if gank.lean_side == "TOP":
-            bal_side = "TOP"
-        elif gank.lean_side == "BOT":
-            bal_side = "BOT"
-        elif preferred_ward_side in ("TOP", "BOT"):
-            bal_side = preferred_ward_side
-        else:
-            bal_side = "TOP"
-        if bal_side == "TOP":
-            wards.append(WardSpot(top_pixel_bush[0], top_pixel_bush[1], "上河道像素草", "CONTROL", 1, "放真眼保上半区站位"))
-        else:
-            wards.append(WardSpot(bot_pixel_bush[0], bot_pixel_bush[1], "下河道像素草", "CONTROL", 1, "放真眼保下半区站位"))
-        wards.append(WardSpot(enemy_raptors[0], enemy_raptors[1], "敌方F6入口眼", "STEALTH", 2, "监控敌方打野进出中路"))
-
-    # ------------------------------------------------------------------
-    # 3) Ultra-Compact On-Screen Top Banner Strings
-    # ------------------------------------------------------------------
-    primary_ward = wards[0] if wards else None
-    has_cward_bag = bool(ally_mid and ally_mid.has_control_ward)
-    if primary_ward:
-        wtype_txt = "包里有真眼!" if (primary_ward.ward_type == "CONTROL" and has_cward_bag) else ("真眼" if primary_ward.ward_type == "CONTROL" else "饰品眼")
-        ward_tag = f"插眼:{primary_ward.name}({wtype_txt})"
-    else:
-        ward_tag = ""
-    mode_tag = "实时" if game_state.source == "live" else ("录像" if game_state.source == "video" else "演示")
-    sec_i = max(0, int(game_state.game_time))
-    clock_str = f"{sec_i // 60:02d}:{sec_i % 60:02d}"
-    lv_num = game_state.effective_active_level()
-    champ_tag = f"{mid_prof.zh_name}Lv.{lv_num}"
-    banner_line1 = f"[{mode_tag} {clock_str} {champ_tag}] 防抓{int(gank.probability)}%({gank.level}) | {wave.label} | {move.label}"
-    if ai_advice and ai_advice.priority_call and not ai_advice.error:
-        banner_line2 = f"AI: {ai_advice.priority_call}  |  {ward_tag}"
-    else:
-        banner_line2 = f"{ward_tag} — {primary_ward.reason}" if primary_ward else gank.callout
+    banner_line1, banner_line2 = _build_unified_banners(
+        game_state=game_state,
+        mid_prof_zh=mid_prof.zh_name,
+        gank=gank,
+        wave=wave,
+        move=move,
+        wards=wards,
+        best_roam=best_roam,
+        ai_advice=ai_advice,
+        battlefield=battlefield,
+    )
 
     return TacticalGuide(
         move=move,
-        wards=wards[:2],
+        wards=wards,
         banner_line1=banner_line1,
         banner_line2=banner_line2,
     )
@@ -364,7 +470,7 @@ def _ward_signature(wards: List[WardSpot]) -> Tuple[Tuple[str, str], ...]:
 
 def _infer_ward_side(wards: List[WardSpot], fallback: str) -> str:
     for w in wards:
-        if "上" in w.name:
+        if "上" in w.name or "大龙" in w.name or "巢虫" in w.name:
             return "TOP"
         if "下" in w.name or "龙" in w.name:
             return "BOT"
@@ -372,12 +478,17 @@ def _infer_ward_side(wards: List[WardSpot], fallback: str) -> str:
 
 
 class TacticalGuideStabilizer:
-    """Temporal smoothing + hysteresis filter eliminating arrow jitter and river-ward top/bot ping-pong.
+    """Temporal smoothing + hysteresis + Smart Non-Repetitive Ward Tracker.
 
-    - Smooths active Mid origin with EMA + 2.5s occlusion grace + 1-frame teleport rejection + deadzone lock.
-    - Enforces minimum hold times & consecutive-tick debounce on both movement arrows and ward spots.
-    - Allows urgent CRITICAL retreat / Objective alerts to preempt after a brief 2-tick debounce.
+    - Eliminates arrow jitter & river-ward Top/Bot ping-pong.
+    - Tracks player wardScore deltas & live minimap ally ward icons to immediately suppress
+      spots for 95 seconds once warded (stops repeating the exact same ward spot!).
+    - Applies anti-nag display fatigue (snoozes an unwarded spot for 55s after 35s continuous display).
     """
+
+    WARD_PLACED_COOLDOWN_SEC = 95.0
+    WARD_DISPLAY_FATIGUE_SEC = 35.0
+    WARD_FATIGUE_SNOOZE_SEC = 55.0
 
     def __init__(
         self,
@@ -409,6 +520,11 @@ class TacticalGuideStabilizer:
         self._cand_wards_hits: int = 0
         self._sticky_ward_side: str = "TOP"
 
+        # Smart Ward Suppression State
+        self._last_ward_score: Optional[float] = None
+        self._ward_suppress_until: Dict[str, float] = {}
+        self._ward_shown_since: Dict[str, float] = {}
+
     def _stabilize_origin(self, game_state: GameState, minimap: MinimapSnapshot) -> Tuple[float, float]:
         t = float(game_state.game_time)
         default_pt = _side_pt((0.48, 0.52), game_state.ally_team)
@@ -420,7 +536,6 @@ class TacticalGuideStabilizer:
                 raw_pt = (float(tr.x), float(tr.y))
 
         if raw_pt is None:
-            # Keep last smooth origin for up to 3.0s if CV briefly loses sight of our icon
             if self._origin is not None and (t - self._origin_last_seen_t) <= 3.0:
                 return self._origin
             if self._origin is None:
@@ -434,9 +549,11 @@ class TacticalGuideStabilizer:
 
         dist = math.hypot(raw_pt[0] - self._origin[0], raw_pt[1] - self._origin[1])
 
-        # Reject 1-frame CV false-match teleports (> 28% of map in one tick) unless confirmed 2 ticks in a row
         if dist > 0.28:
-            if self._pending_jump_pt is not None and math.hypot(raw_pt[0] - self._pending_jump_pt[0], raw_pt[1] - self._pending_jump_pt[1]) < 0.10:
+            if (
+                self._pending_jump_pt is not None
+                and math.hypot(raw_pt[0] - self._pending_jump_pt[0], raw_pt[1] - self._pending_jump_pt[1]) < 0.10
+            ):
                 self._pending_jump_hits += 1
             else:
                 self._pending_jump_pt = raw_pt
@@ -451,7 +568,6 @@ class TacticalGuideStabilizer:
         self._pending_jump_pt = None
         self._pending_jump_hits = 0
 
-        # Deadzone: ignore tiny micro-jitter (< ~6px on 280px minimap) so the arrow stays rock-steady!
         if dist < self.origin_deadzone:
             return self._origin
 
@@ -460,6 +576,43 @@ class TacticalGuideStabilizer:
         ny = self._origin[1] + a * (raw_pt[1] - self._origin[1])
         self._origin = (round(nx, 3), round(ny, 3))
         return self._origin
+
+    def _update_ward_suppression(
+        self,
+        t: float,
+        game_state: GameState,
+        origin: Tuple[float, float],
+        wave_clock: WaveClockState,
+    ) -> Set[str]:
+        # Clean expired suppressions
+        expired = [k for k, until_t in self._ward_suppress_until.items() if t >= until_t]
+        for k in expired:
+            del self._ward_suppress_until[k]
+
+        ally_mid = game_state.active_player()
+        cur_ws = float(ally_mid.ward_score) if ally_mid is not None else 0.0
+        # 1) If player's ward_score just jumped -> they placed a ward! Suppress the closest currently recommended spot for 95s!
+        if self._last_ward_score is not None and (cur_ws - self._last_ward_score) >= 0.05:
+            if self._cur_wards:
+                nearest = min(self._cur_wards, key=lambda w: math.hypot(w.x - origin[0], w.y - origin[1]))
+                self._ward_suppress_until[nearest.name] = t + self.WARD_PLACED_COOLDOWN_SEC
+                self._ward_shown_since.pop(nearest.name, None)
+        self._last_ward_score = cur_ws
+
+        # 2) Anti-nag display fatigue: if the exact same spot has been displayed > 35s nonstop (outside objective contest), snooze it!
+        is_obj_urgent = bool(
+            wave_clock.upcoming_objective in ("小龙", "巢虫", "峡谷先锋", "大龙")
+            and wave_clock.seconds_to_objective is not None
+            and wave_clock.seconds_to_objective <= 45.0
+        )
+        if not is_obj_urgent and self._cur_wards:
+            for w in self._cur_wards:
+                since = self._ward_shown_since.get(w.name)
+                if since is not None and (t - since) >= self.WARD_DISPLAY_FATIGUE_SEC:
+                    self._ward_suppress_until[w.name] = t + self.WARD_FATIGUE_SNOOZE_SEC
+                    self._ward_shown_since.pop(w.name, None)
+
+        return set(self._ward_suppress_until.keys())
 
     def update(
         self,
@@ -471,13 +624,16 @@ class TacticalGuideStabilizer:
         best_roam: Optional[RoamOpportunity],
         hud: Optional[HUDSnapshot] = None,
         ai_advice: Optional[AITacticalAdvice] = None,
+        minimap_frame: Optional[np.ndarray] = None,
+        battlefield: Optional[BattlefieldState] = None,
     ) -> TacticalGuide:
         t = float(game_state.game_time)
-        # If match clock wrapped backwards, reset temporal state
         if self._cur_move_since_t > t + 5.0 or self._cur_wards_since_t > t + 5.0:
             self.reset()
 
         origin = self._stabilize_origin(game_state, minimap)
+        suppressed = self._update_ward_suppression(t, game_state, origin, wave_clock)
+
         raw = evaluate_tactical_guide(
             game_state=game_state,
             minimap=minimap,
@@ -489,13 +645,16 @@ class TacticalGuideStabilizer:
             ai_advice=ai_advice,
             preferred_ward_side=self._sticky_ward_side,
             origin_override=origin,
+            suppressed_ward_names=suppressed,
+            minimap_frame=minimap_frame,
+            battlefield=battlefield,
         )
 
         # ------------------------------------------------------------------
         # 1) Stabilize MoveGuidance (prevent arrow whipping between actions)
         # ------------------------------------------------------------------
         raw_move_key = f"{raw.move.action_type}:{raw.move.color}"
-        urgent_move = gank.level == "CRITICAL" or raw.move.action_type in ("ROAM_TOP", "ROAM_BOT")
+        urgent_move = gank.level == "CRITICAL" or raw.move.action_type in ("ROAM_TOP", "ROAM_BOT", "LEAVE_BASE")
         if self._cur_move is None:
             self._cur_move = raw.move
             self._cur_move_since_t = t
@@ -504,7 +663,6 @@ class TacticalGuideStabilizer:
             if raw_move_key == cur_key:
                 self._cand_move_key = None
                 self._cand_move_hits = 0
-                # Smoothly keep the current action while updating start/end gently from smoothed origin
                 self._cur_move = raw.move
             else:
                 if raw_move_key == self._cand_move_key:
@@ -522,7 +680,6 @@ class TacticalGuideStabilizer:
                     self._cand_move_key = None
                     self._cand_move_hits = 0
                 else:
-                    # Keep current move action & destination rock-steady; only gently keep origin aligned
                     if len(self._cur_move.waypoints) >= 2:
                         self._cur_move = MoveGuidance(
                             action_type=self._cur_move.action_type,
@@ -533,21 +690,32 @@ class TacticalGuideStabilizer:
                         )
 
         # ------------------------------------------------------------------
-        # 2) Stabilize WardSpots (stop river wards flipping Top <-> Bot!)
+        # 2) Stabilize WardSpots (stop flipping AND immediately respect placed/snoozed wards!)
         # ------------------------------------------------------------------
         raw_wsig = _ward_signature(raw.wards)
+        cur_has_suppressed = bool(self._cur_wards and any(w.name in suppressed for w in self._cur_wards))
+        cur_has_live_ward = bool(
+            self._cur_wards
+            and minimap_frame is not None
+            and any(_spot_already_has_ally_ward(minimap_frame, w.x, w.y) for w in self._cur_wards)
+        )
         urgent_ward = (
-            gank.level == "CRITICAL"
+            cur_has_suppressed
+            or cur_has_live_ward
+            or (not raw.wards)
+            or gank.level == "CRITICAL"
             or (
-                wave_clock.upcoming_objective in ("小龙", "巢虫", "峡谷先锋")
+                wave_clock.upcoming_objective in ("小龙", "巢虫", "峡谷先锋", "大龙")
                 and wave_clock.seconds_to_objective is not None
                 and wave_clock.seconds_to_objective <= 45.0
             )
         )
-        if self._cur_wards is None:
+        if self._cur_wards is None or cur_has_suppressed or cur_has_live_ward or not raw.wards:
             self._cur_wards = list(raw.wards)
             self._cur_wards_since_t = t
             self._sticky_ward_side = _infer_ward_side(raw.wards, self._sticky_ward_side)
+            self._cand_wards_sig = None
+            self._cand_wards_hits = 0
         else:
             cur_wsig = _ward_signature(self._cur_wards)
             if raw_wsig == cur_wsig:
@@ -570,36 +738,34 @@ class TacticalGuideStabilizer:
                     self._cand_wards_sig = None
                     self._cand_wards_hits = 0
 
-        # Rebuild banner lines cleanly from the stabilized move + wards
+        # Track how long each currently displayed ward spot has been shown (for fatigue snooze)
+        active_names = {w.name for w in (self._cur_wards or [])}
+        for nm in list(self._ward_shown_since.keys()):
+            if nm not in active_names:
+                del self._ward_shown_since[nm]
+        for nm in active_names:
+            self._ward_shown_since.setdefault(nm, t)
+
         ally_mid = game_state.active_player()
         mid_prof = get_champion_profile(ally_mid.champ_id, "MIDDLE") if ally_mid else get_champion_profile("Pantheon", "MIDDLE")
         stable_move = self._cur_move or raw.move
         stable_wards = self._cur_wards if self._cur_wards is not None else raw.wards
-        primary_ward = stable_wards[0] if stable_wards else None
-        has_cward_bag = bool(ally_mid and ally_mid.has_control_ward)
-        if primary_ward:
-            wtype_txt = (
-                "包里有真眼!"
-                if (primary_ward.ward_type == "CONTROL" and has_cward_bag)
-                else ("真眼" if primary_ward.ward_type == "CONTROL" else "饰品眼")
-            )
-            ward_tag = f"插眼:{primary_ward.name}({wtype_txt})"
-        else:
-            ward_tag = ""
 
-        mode_tag = "实时" if game_state.source == "live" else ("录像" if game_state.source == "video" else "演示")
-        sec_i = max(0, int(game_state.game_time))
-        clock_str = f"{sec_i // 60:02d}:{sec_i % 60:02d}"
-        lv_num = game_state.effective_active_level()
-        banner_line1 = f"[{mode_tag} {clock_str} {mid_prof.zh_name}Lv.{lv_num}] 防抓{int(gank.probability)}%({gank.level}) | {wave.label} | {stable_move.label}"
-        if ai_advice and ai_advice.priority_call and not ai_advice.error:
-            banner_line2 = f"AI: {ai_advice.priority_call}  |  {ward_tag}"
-        else:
-            banner_line2 = f"{ward_tag} — {primary_ward.reason}" if primary_ward else gank.callout
+        banner_line1, banner_line2 = _build_unified_banners(
+            game_state=game_state,
+            mid_prof_zh=mid_prof.zh_name,
+            gank=gank,
+            wave=wave,
+            move=stable_move,
+            wards=stable_wards,
+            best_roam=best_roam,
+            ai_advice=ai_advice,
+            battlefield=battlefield,
+        )
 
         return TacticalGuide(
             move=stable_move,
-            wards=stable_wards[:2],
+            wards=stable_wards,
             banner_line1=banner_line1,
             banner_line2=banner_line2,
         )
