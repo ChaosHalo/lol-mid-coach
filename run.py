@@ -12,6 +12,7 @@ import uvicorn
 from lol_coach.config import AppConfig
 from lol_coach.output.server import CoachRuntime, create_app
 from lol_coach.updater import RESTART_FOR_UPDATE_EXIT_CODE
+from lol_coach.vision.auto_calibrate import enable_windows_dpi_awareness
 
 
 def parse_args() -> argparse.Namespace:
@@ -56,6 +57,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    enable_windows_dpi_awareness()
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",

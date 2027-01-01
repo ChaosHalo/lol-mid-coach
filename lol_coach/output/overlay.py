@@ -235,6 +235,7 @@ class Win32ScreenOverlay:
         self._last_bn_geom: Optional[tuple] = None
         self._last_mm_sig: Optional[tuple] = None
         self._last_bn_sig: Optional[tuple] = None
+        self._viewport_rect: Optional[Tuple[int, int, int, int]] = None
         self._force_geom_sync: bool = True
 
     @property
@@ -281,6 +282,17 @@ class Win32ScreenOverlay:
             self.minimap_roi = minimap_roi
             self._force_geom_sync = True
             self._last_mm_sig = None
+        self._request_sync()
+
+    def update_viewport(self, left: int, top: int, width: int, height: int) -> None:
+        """Keep top banner centered on whichever monitor/window League of Legends is running on."""
+        with self._lock:
+            new_vp = (int(left), int(top), max(640, int(width)), max(480, int(height)))
+            if new_vp == self._viewport_rect:
+                return
+            self._viewport_rect = new_vp
+            self._force_geom_sync = True
+            self._last_bn_sig = None
         self._request_sync()
 
     @staticmethod
@@ -374,9 +386,15 @@ class Win32ScreenOverlay:
             with self._lock:
                 roi = self.minimap_roi
                 top_off = int(self.config.banner_top_offset)
+                vp_rect = self._viewport_rect
 
-            screen_w = int(_user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
-            banner_x = max(0, (screen_w - self.BANNER_W) // 2)
+            if vp_rect is not None:
+                banner_x = vp_rect[0] + max(0, (vp_rect[2] - self.BANNER_W) // 2)
+                banner_y = vp_rect[1] + top_off
+            else:
+                screen_w = int(_user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
+                banner_x = max(0, (screen_w - self.BANNER_W) // 2)
+                banner_y = top_off
 
             self._hwnd_minimap = _user32.CreateWindowExW(
                 ex_style, cls_name, "LoLMinimapGuide", WS_POPUP,
@@ -385,7 +403,7 @@ class Win32ScreenOverlay:
             )
             self._hwnd_banner = _user32.CreateWindowExW(
                 ex_style, cls_name, "LoLTopBanner", WS_POPUP,
-                banner_x, top_off, self.BANNER_W, self.BANNER_H,
+                banner_x, banner_y, self.BANNER_W, self.BANNER_H,
                 None, None, hinst, None,
             )
 
@@ -418,6 +436,7 @@ class Win32ScreenOverlay:
             cfg = self.config
             roi = self.minimap_roi
             snap = self._snapshot
+            vp_rect = self._viewport_rect
             force_geom = self._force_geom_sync
             self._force_geom_sync = False
             mm_sig, bn_sig = self._build_visual_sigs(snap, cfg, roi)
@@ -426,8 +445,13 @@ class Win32ScreenOverlay:
             self._last_mm_sig = mm_sig
             self._last_bn_sig = bn_sig
 
-        screen_w = int(_user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
-        banner_x = max(0, (screen_w - self.BANNER_W) // 2)
+        if vp_rect is not None:
+            banner_x = vp_rect[0] + max(0, (vp_rect[2] - self.BANNER_W) // 2)
+            banner_y = vp_rect[1] + int(cfg.banner_top_offset)
+        else:
+            screen_w = int(_user32.GetSystemMetrics(SM_CXSCREEN) or 1920)
+            banner_x = max(0, (screen_w - self.BANNER_W) // 2)
+            banner_y = int(cfg.banner_top_offset)
 
         if self._hwnd_minimap:
             show_mm = cfg.enabled and cfg.show_minimap_guide
@@ -449,7 +473,7 @@ class Win32ScreenOverlay:
             )
             bh = self.BANNER_H_FLASH if has_flash_bar else self.BANNER_H
             show_bn = cfg.enabled and cfg.show_top_banner
-            bn_geom = (show_bn, banner_x, int(cfg.banner_top_offset), self.BANNER_W, bh)
+            bn_geom = (show_bn, banner_x, banner_y, self.BANNER_W, bh)
             if force_geom or bn_geom != self._last_bn_geom:
                 self._last_bn_geom = bn_geom
                 _user32.SetWindowPos(

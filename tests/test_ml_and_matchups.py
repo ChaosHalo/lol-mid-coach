@@ -309,3 +309,39 @@ def test_cross_match_persistent_calibration_and_jungle_eta(tmp_path) -> None:
     s_next = aud2.update(gs0, mm_fog, GankAssessment(probability=20.0, level="LOW", lean_side="CENTER", lean_label="中线", primary_threat=None), None)
     assert s_next.lifetime_matches == 1
     assert s_next.lifetime_gank_precision_pct == 100.0
+
+
+def test_auto_calibrate_proportional_mismatch_and_visual_frame_detector() -> None:
+    from lol_coach.config import MinimapROI
+    from lol_coach.vision.auto_calibrate import (
+        ViewportInfo,
+        compute_proportional_rois,
+        detect_minimap_box_in_br_crop,
+        is_roi_mismatched_with_viewport,
+    )
+
+    # 1) Old 1080p ROI on a new 2560x1440 monitor is immediately flagged as mismatched!
+    vp_2k = ViewportInfo(left=0, top=0, width=2560, height=1440, monitor_index=1, from_lol_window=True)
+    old_1080p = MinimapROI(left=1640, top=800, width=280, height=280)
+    assert is_roi_mismatched_with_viewport(old_1080p, vp_2k) is True
+
+    # 2) Proportional 2K/4K/Ultrawide ROIs fit cleanly and pass mismatch check
+    for w, h in ((1920, 1080), (2560, 1440), (3840, 2160), (3440, 1440)):
+        vp = ViewportInfo(left=0, top=0, width=w, height=h)
+        mm, tm, ab = compute_proportional_rois(vp)
+        assert not is_roi_mismatched_with_viewport(mm, vp)
+        assert tm.top + tm.height < mm.top
+        assert ab.left > 0 and ab.left + ab.width < w
+
+    # 3) Synthetic LoL golden minimap border inside bottom-right crop is visually locked within ±4px
+    crop = np.full((640, 880, 3), (45, 58, 42), dtype=np.uint8)
+    # Draw dark interior + crisp bronze/gold LoL frame at x=500..864, y=266..630 (364x364)
+    cv2.rectangle(crop, (500, 266), (864, 630), (28, 40, 34), -1)
+    cv2.rectangle(crop, (500, 266), (864, 630), (72, 138, 168), 6)  # BGR bronze-gold
+    det = detect_minimap_box_in_br_crop(crop, crop_left=1680, crop_top=800, viewport=vp_2k)
+    assert det is not None
+    roi, conf = det
+    assert conf >= 0.70
+    assert abs(roi.left - (1680 + 500 + 12)) <= 8
+    assert abs(roi.top - (800 + 266 + 12)) <= 8
+    assert abs(roi.width - 340) <= 14

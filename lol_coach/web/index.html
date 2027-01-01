@@ -499,6 +499,8 @@
 
       <div class="card">
         <h2><span>小地图与 HUD 截屏校准（ROI）</span></h2>
+        <button id="btnAutoCalib" class="update-ready" style="width:100%;margin-bottom:8px;font-weight:700;" onclick="autoCalibrateROI()">🎯 自动检测显示器与小地图边框</button>
+        <div id="roiAutoMsg" style="display:none;font-size:11px;color:#86efac;background:#0c1c16;border:1px solid rgba(34,197,94,0.35);border-radius:6px;padding:6px 8px;margin-bottom:8px;line-height:1.45;"></div>
         <div class="presets">
           <button onclick="applyAllPresets('1080p')">1080p 一键预设</button>
           <button onclick="applyAllPresets('1440p')">2K (1440p)</button>
@@ -1428,6 +1430,46 @@
       document.getElementById('tmHeight').value = p.tm[3];
       saveROI();
       saveHudROI();
+    }
+
+    async function autoCalibrateROI() {
+      const btn = document.getElementById('btnAutoCalib');
+      const msg = document.getElementById('roiAutoMsg');
+      btn.disabled = true;
+      btn.textContent = '正在扫描显示器与小地图边框...';
+      try {
+        const res = await fetch('/api/roi/auto_calibrate', { method: 'POST' });
+        const data = await res.json();
+        if (data.ok && data.minimap_roi) {
+          document.getElementById('roiLeft').value = data.minimap_roi.left;
+          document.getElementById('roiTop').value = data.minimap_roi.top;
+          document.getElementById('roiWidth').value = data.minimap_roi.width;
+          document.getElementById('roiHeight').value = data.minimap_roi.height;
+          if (data.ability_bar_roi) {
+            document.getElementById('abLeft').value = data.ability_bar_roi.left;
+            document.getElementById('abTop').value = data.ability_bar_roi.top;
+            document.getElementById('abWidth').value = data.ability_bar_roi.width;
+            document.getElementById('abHeight').value = data.ability_bar_roi.height;
+          }
+          if (data.teammates_hud_roi) {
+            document.getElementById('tmLeft').value = data.teammates_hud_roi.left;
+            document.getElementById('tmTop').value = data.teammates_hud_roi.top;
+            document.getElementById('tmWidth').value = data.teammates_hud_roi.width;
+            document.getElementById('tmHeight').value = data.teammates_hud_roi.height;
+          }
+          msg.style.display = 'block';
+          msg.textContent = data.message || '自动校正完成！';
+        } else {
+          msg.style.display = 'block';
+          msg.textContent = data.message || '未能自动定位，请切回游戏画面后重试或手动微调。';
+        }
+      } catch (e) {
+        msg.style.display = 'block';
+        msg.textContent = '自动校正请求失败: ' + e;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🎯 自动检测显示器与小地图边框';
+      }
     }
 
     async function saveROI() {

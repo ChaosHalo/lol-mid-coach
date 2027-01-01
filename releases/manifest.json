@@ -1,11 +1,11 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "min_runtime_version": 1,
   "published_at": "2027-01-01",
-  "changelog": "v1.1.0: 1) 训练数据扩容10倍至1000场2026 Patch 16.1-16.4职业赛（711,321条时序样本），升级为XGBoost-GPU+LightGBM+单调线性三算法堆叠集成并注入24/25维英雄技能机制特征；在严格未见的200场职业赛(141,450样本)基准上，胜率AUC 0.8428(+0.0172 vs 基线)，25秒防抓线上融合AUC 0.7484(Top15%命中30.8%/2.87x)，35秒抓边线上融合AUC 0.7444(Top15%命中22.5%/2.92x，较纯规则+76%命中率)；2) 新增敌方打野迷雾路径与到中ETA倒计时推演；3) 新增跨对局持久化准确率统计(data/live_calibration.json)与2026赛季英雄档案补全。",
-  "zip_filename": "update_v1.1.0.zip",
-  "zip_size": 245774,
-  "sha256": "c79777967ab13b1f896296443b2e3737a32b37c753d1a46d38ffe34adfef0324",
-  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v1.1.0.zip",
-  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v1.1.0/LoL-Mid-Coach-v1.1.0-Portable.zip"
+  "changelog": "v1.2.0: 新增显示器/分辨率与小地图自动校正系统（DPI-Aware）：1) 启动时、换显示器/切分辨率、新对局进入画面后自动检测英雄联盟窗口与金色小地图边框，像素级锁定小地图/队友头像栏/底部技能栏区域（兼容1080p/2K/4K/16:10/21:9带鱼屏与任意小地图缩放比例）；2) 修复多显示器与高DPI缩放下屏幕透明UI偏移与顶部横幅居中问题；3) 看板新增「🎯 自动检测显示器与小地图边框」一键校正按钮。",
+  "zip_filename": "update_v1.2.0.zip",
+  "zip_size": 252103,
+  "sha256": "754d2cc9ef5292435b02e8440f33094a7b753e74f6e207c276b4d68772de7c5d",
+  "zip_url": "https://raw.githubusercontent.com/ChaosHalo/lol-mid-coach/main/releases/update_v1.2.0.zip",
+  "full_bundle_url": "https://github.com/ChaosHalo/lol-mid-coach/releases/download/v1.2.0/LoL-Mid-Coach-v1.2.0-Portable.zip"
 }

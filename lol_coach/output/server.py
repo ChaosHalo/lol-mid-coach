@@ -35,6 +35,11 @@ from lol_coach.output.overlay import Win32ScreenOverlay
 from lol_coach.output.voice import VoiceAlertEngine
 from lol_coach.updater import AppUpdater, UpdateCheckResult
 from lol_coach.vision import MinimapTracker
+from lol_coach.vision.auto_calibrate import (
+    auto_calibrate_rois,
+    find_game_viewport,
+    is_roi_mismatched_with_viewport,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -260,12 +265,26 @@ class CoachRuntime:
         self._tab_jpeg_bytes: Optional[bytes] = None
         self._tab_jpeg_mono: float = 0.0
         self._last_tab_capture_mono: float = 0.0
+        self._last_viewport_tuple: Optional[tuple] = None
+        self._last_viewport_check_mono: float = 0.0
+        self._visual_calibrated_match_key: str = ""
+        self._last_auto_calib_msg: str = ""
 
     def start(self) -> None:
         if self._running:
             return
         self._running = True
         self.updater.clear_just_updated_flag()
+        if self.mode == "live":
+            try:
+                vp0 = find_game_viewport(preferred_monitor=self.config.capture.monitor_index)
+                self._last_viewport_tuple = vp0.as_tuple()
+                self.overlay.update_viewport(*vp0.as_tuple())
+                if is_roi_mismatched_with_viewport(self.config.capture.minimap_roi, vp0):
+                    res = self.auto_calibrate_display(allow_visual_scan=True)
+                    logger.info("启动检测到显示器/分辨率变化，已自动校正：%s", res.get("message", ""))
+            except Exception as exc:
+                logger.debug("Startup viewport auto-check skipped: %s", exc)
         self.voice.start()
         self.overlay.start()
         self._thread = threading.Thread(target=self._loop, name="coach-runtime", daemon=True)
@@ -506,6 +525,32 @@ class CoachRuntime:
             if self.video_source is not None:
                 self.video_source.update_roi(roi)
             self.config.save(self.config_path)
+
+    def auto_calibrate_display(self, allow_visual_scan: bool = True) -> Dict[str, Any]:
+        """Auto-detect monitor / LoL window geometry + golden minimap border and update all ROIs + overlay."""
+        res = auto_calibrate_rois(
+            preferred_monitor=self.config.capture.monitor_index,
+            allow_visual_scan=allow_visual_scan,
+        )
+        with self._lock:
+            self.config.capture.monitor_index = res.viewport.monitor_index
+            self.config.capture.minimap_roi = res.minimap_roi
+            self.config.capture.teammates_hud_roi = res.teammates_hud_roi
+            self.config.capture.ability_bar_roi = res.ability_bar_roi
+            self.screen_source.update_roi(res.minimap_roi)
+            self.hud_source.update_rois(res.ability_bar_roi, res.teammates_hud_roi)
+            self.overlay.update_roi(res.minimap_roi)
+            self.overlay.update_viewport(*res.viewport.as_tuple())
+            self.dual_brain.monitor_index = res.viewport.monitor_index
+            if self.video_source is not None:
+                self.video_source.update_roi(res.minimap_roi)
+            self.coordinator.hud_scanner.reset()
+            self._last_viewport_tuple = res.viewport.as_tuple()
+            self._last_auto_calib_msg = res.message
+            if res.method == "visual_frame" and self._active_match_key:
+                self._visual_calibrated_match_key = self._active_match_key
+            self.config.save(self.config_path)
+        return res.to_dict()
 
     def update_overlay_config(self, req: OverlayConfigRequest) -> Dict[str, Any]:
         with self._lock:
@@ -895,6 +940,31 @@ class CoachRuntime:
                             self._tab_jpeg_mono = now
                             self._tab_preview_b64 = tab_b64
 
+                    # Periodic monitor/resolution change & live visual minimap auto-calibration watchdog
+                    if (now - self._last_viewport_check_mono) >= 6.0:
+                        self._last_viewport_check_mono = now
+                        try:
+                            vp_cur = find_game_viewport(preferred_monitor=self.config.capture.monitor_index)
+                            vp_tup = vp_cur.as_tuple()
+                            self.overlay.update_viewport(*vp_tup)
+                            vp_changed = (
+                                self._last_viewport_tuple is not None and vp_tup != self._last_viewport_tuple
+                            )
+                            roi_mismatch = is_roi_mismatched_with_viewport(self.config.capture.minimap_roi, vp_cur)
+                            needs_visual_lock = bool(
+                                self._active_match_key
+                                and self._visual_calibrated_match_key != self._active_match_key
+                                and vp_cur.from_lol_window
+                                and vp_cur.is_foreground
+                            )
+                            if vp_changed or roi_mismatch or needs_visual_lock:
+                                res_auto = self.auto_calibrate_display(allow_visual_scan=True)
+                                logger.info("实时自动屏幕/小地图校正触发：%s", res_auto.get("message", ""))
+                            else:
+                                self._last_viewport_tuple = vp_tup
+                        except Exception:
+                            pass
+
                     frame = self.screen_source.grab()
                     ab_frame, tm_frame = (
                         self.hud_source.grab_both()
@@ -1005,6 +1075,11 @@ def create_app(runtime: CoachRuntime) -> FastAPI:
         roi = MinimapROI(left=req.left, top=req.top, width=req.width, height=req.height)
         runtime.update_roi(roi)
         return JSONResponse({"ok": True, "roi": roi.to_mss_region()})
+
+    @app.post("/api/roi/auto_calibrate")
+    async def api_auto_calibrate_roi() -> JSONResponse:
+        res = runtime.auto_calibrate_display(allow_visual_scan=True)
+        return JSONResponse(res)
 
     @app.post("/api/hud_roi")
     async def update_hud_roi(req: HUDROIUpdateRequest) -> JSONResponse:
